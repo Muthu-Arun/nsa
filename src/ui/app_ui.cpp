@@ -348,6 +348,12 @@ void AppUI::draw_educator_banner() {
 void AppUI::draw_left_sidebar() {
     ImGui::Begin("Mission & Site Controls");
 
+    ImGui::TextColored(
+        dem_.using_real_lola_data() ? color_green() : color_orange(),
+        "DEM: %s", dem_.data_source_label().c_str()
+    );
+    ImGui::Separator();
+
     if (ImGui::CollapsingHeader("1. Candidate Landing Sites (A vs B)", ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto& sites = dem_.sites();
         ImGui::TextColored(color_cyan(), "Primary Site (Site A):");

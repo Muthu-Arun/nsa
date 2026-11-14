@@ -1,12 +1,12 @@
 # Artemis Lunar South Pole Mission Trade-Study Comparison
 # Start Epoch: 2026-12-15 00:00 UTC | Duration: 29.53 days | Step: 2.00 hrs
 site_id,site_name,category,lat_deg,lon_deg,alt_m,mast_m,sunlight_pct,dte_comm_pct,joint_ops_pct,mean_flux_wm2,mean_power_kw,max_darkness_hrs,min_battery_soc_pct,max_comm_blackout_hrs,best_joint_window_hrs,composite_score
-connecting_ridge,"Connecting Ridge (Shackleton-de Gerlache)","Artemis III Candidate",-89.3684,-136.7416,4455.0,2.5,80.34,54.21,34.55,1110.7,5.998,140.0,0.0,326.0,112.0,58.89
-shackleton_rim,"Shackleton Crater Rim (Earthward Crest)","Artemis III Candidate",-89.3273,5.6267,3826.0,2.5,72.47,54.78,54.78,1018.4,5.499,196.0,0.0,322.0,316.0,53.04
-de_gerlache_rim_1,"de Gerlache Rim 1 (Massif Crest)","Artemis III Candidate",-88.8738,-71.3039,4269.7,2.5,100.00,58.99,58.99,1406.9,7.597,0.0,100.0,292.0,314.0,85.65
-malapert_massif,"Malapert Massif Summit","Artemis III Candidate",-86.0342,-0.4768,6531.8,2.5,57.30,81.74,39.04,794.6,4.291,304.0,0.0,130.0,186.0,53.52
-mons_mouton,"Mons Mouton (Leibnitz Beta Plateau)","Artemis III Candidate",-84.6793,32.8293,6370.0,2.5,50.56,90.17,40.73,704.5,3.804,352.0,0.0,70.0,214.0,53.11
-peak_near_shackleton,"Peak Near Shackleton","Artemis III Candidate",-88.8039,121.7464,2821.2,2.5,91.29,54.21,46.07,1271.9,6.869,32.0,28.2,326.0,264.0,74.64
-haworth_rim,"Haworth Crater North Rim","Artemis III Candidate",-87.4535,-13.3978,3588.6,2.5,51.69,53.65,9.55,723.2,3.905,326.0,0.0,330.0,68.0,41.10
-nobile_rim_1,"Nobile Rim 1 (West Ridge)","Artemis III Candidate",-85.2000,37.5000,6800.0,2.5,58.43,68.26,26.69,802.4,4.333,284.0,0.0,226.0,118.0,49.61
-shackleton_floor_psr,"Shackleton Interior Floor (PSR Reference)","PSR Reference",-89.6700,0.0000,-4150.1,2.5,0.00,0.00,0.00,0.0,0.000,712.0,0.0,712.0,0.0,0.07
+connecting_ridge,"Connecting Ridge (Shackleton-de Gerlache)","Artemis III Candidate",-89.4412,-137.5472,1952.8,2.5,100.00,51.69,51.69,1406.9,7.597,0.0,100.0,344.0,296.0,83.09
+shackleton_rim,"Shackleton Crater Rim (Poleward Crest)","Artemis III Candidate",-89.7764,-156.2965,1725.8,2.5,100.00,49.16,49.16,1406.7,7.596,0.0,100.0,356.0,292.0,82.21
+de_gerlache_rim_1,"de Gerlache Rim 1 (Massif Crest)","Artemis III Candidate",-88.6680,-68.1900,1807.9,2.5,100.00,56.18,56.18,1406.9,7.597,0.0,100.0,312.0,316.0,84.66
+malapert_massif,"Malapert Massif Summit","Artemis III Candidate",-85.9880,2.0728,5168.4,2.5,91.57,75.56,67.13,1231.2,6.649,60.0,0.0,174.0,186.0,78.24
+mons_mouton,"Mons Mouton (Leibnitz Beta Plateau)","Artemis III Candidate",-84.8277,34.1833,6053.4,2.5,54.78,86.24,41.01,766.3,4.138,322.0,0.0,98.0,204.0,53.80
+peak_near_shackleton,"Peak Near Shackleton","Artemis III Candidate",-88.8086,123.6719,1643.6,2.5,100.00,56.46,56.46,1400.9,7.565,0.0,100.0,310.0,314.0,84.76
+haworth_rim,"Haworth Crater Rim Crest","Artemis III Candidate",-86.8826,-18.9398,1689.3,2.5,79.21,61.80,48.03,1009.8,5.453,62.0,0.0,272.0,118.0,68.23
+nobile_rim_1,"Nobile Rim 1 (West Highland Crest)","Artemis III Candidate",-85.2308,36.6151,6792.1,2.5,71.35,73.60,44.94,987.0,5.330,204.0,0.0,188.0,146.0,58.86
+shackleton_floor_psr,"Shackleton Interior Floor (PSR Reference)","PSR Reference",-89.6290,118.9400,-2836.4,2.5,0.00,0.00,0.00,0.0,0.000,712.0,0.0,712.0,0.0,0.07

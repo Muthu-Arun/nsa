@@ -11,10 +11,11 @@ An interactive native **C++23** mission planning and terrain horizon visualizati
    - Transforms positions into a singularity-free **South Pole Grid Topocentric Horizon Frame** (`Azimuth 0° = Nearside / Earthward 0° Meridian`, `90° = East`, `180° = Farside`, `270° = West`).
    - Models the **finite angular diameter of the Solar disk ($\sim 0.533^\circ$)** and **Earth disk ($\sim 1.90^\circ$)** to accurately capture grazing penumbral illumination along polar crater rims and X-band / Ka-band Free-Space Path Loss (FSPL).
 
-2. **LOLA-Calibrated South Pole DEM & $360^\circ$ Spherical Horizon Raycaster (`src/terrain/south_pole_dem.hpp/.cpp`)**
-   - Models a $320\text{ km} \times 320\text{ km}$ polar stereographic Digital Elevation Model around the Lunar South Pole, including **Shackleton, de Gerlache, Shoemaker, Faustini, Haworth, Sverdrup, Slater, Nobile, Cabaeus, Amundsen, Malapert Massif, Mons Mouton (Leibnitz $\beta$), Connecting Ridge, and Peak Near Shackleton**.
-   - Raymarches in $0.5^\circ$ azimuth increments ($720$ bins) out to $165\text{ km}$ accounting for lunar planetary curvature drop ($\Delta h \approx d^2 / 2 R_{\text{Moon}}$) and lander solar/antenna mast height.
-   - Supports **double-clicking anywhere on the 3D terrain** to dynamically spawn a custom site and raycast its $360^\circ$ horizon in real time, plus CSV Horizon Import/Export.
+2. **Real NASA LRO LOLA PDS Digital Elevation Model & $360^\circ$ Spherical Horizon Raycaster (`src/terrain/south_pole_dem.hpp/.cpp`)**
+   - Directly loads the official **NASA Lunar Reconnaissance Orbiter (LRO) Lunar Orbiter Laser Altimeter (LOLA)** Polar Stereographic binary Gridded Data Record: `data/LDEM_75S_240M.IMG` ($3812 \times 3812$ pixels of `int16` laser altimetry at $240\text{ m/pixel}$, $0.5\text{ m}$ vertical precision, covering $75^\circ\text{S}–90^\circ\text{S}$ or $\pm 457.4\text{ km}$ around the South Pole).
+   - Uses the exact NASA PDS Polar Stereographic projection (`R = 2 * R_moon * tan((90 + lat) / 2)`, `OFFSET = 1737.4 km`, `MEAN EARTH/POLAR AXIS OF DE421`).
+   - Raymarches in $0.5^\circ$ azimuth increments ($720$ bins) out to $220\text{ km}$ across the real LOLA dataset accounting for lunar planetary curvature drop ($\Delta h \approx d^2 / 2 R_{\text{Moon}}$) and lander solar/antenna mast height.
+   - Supports **double-clicking anywhere on the 3D terrain** to dynamically spawn a custom site and raycast its $360^\circ$ LOLA horizon in real time, plus CSV Horizon Import/Export.
 
 3. **Real-Time OpenGL 3.3 3D Terrain & GPU-Raymarched Shadows (`src/render/terrain_renderer.hpp/.cpp`)**
    - Interactive 3D viewport with orbit/pan/zoom camera, vertical exaggeration (`1x–6x`), and 3D line-of-sight rays toward the Sun (Gold) and Earth (Cyan).

@@ -293,8 +293,8 @@ bool TerrainRenderer::initialize(const terrain::SouthPoleDEM& dem) {
     terrain_prog_ = create_program(kTerrainVS, kTerrainFS);
     line_prog_ = create_program(kLineVS, kLineFS);
 
-    // Upload 512x512 R32F heightmap texture for real-time fragment raymarched shadows
-    constexpr int tex_res = 512;
+    // Upload 1024x1024 R32F heightmap texture for high-res real-time fragment raymarched LOLA shadows
+    constexpr int tex_res = 1024;
     std::vector<float> hdata(static_cast<std::size_t>(tex_res * tex_res));
     for (int iy = 0; iy < tex_res; ++iy) {
         const double y_km = -160.0 + (320.0 * iy) / static_cast<double>(tex_res - 1);
@@ -313,8 +313,8 @@ bool TerrainRenderer::initialize(const terrain::SouthPoleDEM& dem) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-    // Build 220x220 3D terrain mesh over [-155 km, +155 km]
-    constexpr int N = 220;
+    // Build 280x280 3D LOLA terrain mesh over [-155 km, +155 km]
+    constexpr int N = 280;
     constexpr double half_ext = 155.0;
 
     struct Vertex {

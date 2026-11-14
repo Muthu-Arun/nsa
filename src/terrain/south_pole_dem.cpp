@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <format>
 #include <numbers>
@@ -20,7 +21,6 @@ constexpr double wrap_deg_360(double deg) noexcept {
     return r;
 }
 
-// Smooth deterministic multi-frequency selenographic roughness (simulating LOLA sub-km regolith/crater texture)
 double regolith_roughness_m(double x_km, double y_km) noexcept {
     const double n1 = std::sin(0.19 * x_km + 0.13 * y_km) * std::cos(0.17 * x_km - 0.21 * y_km);
     const double n2 = std::sin(0.53 * x_km - 0.41 * y_km + 1.2) * std::cos(0.47 * x_km + 0.39 * y_km);
@@ -72,21 +72,90 @@ double HorizonMask::mean_elevation_deg() const noexcept {
     return sum / static_cast<double>(samples.size());
 }
 
+// Exact NASA PDS Polar Stereographic projection around South Pole (-90 deg)
+// R = 2 * R_moon * tan((90 + lat) / 2)
 std::pair<double, double> SouthPoleDEM::latlon_to_xy_km(double lat_deg, double lon_deg) noexcept {
-    // Polar stereographic / equidistant projection around South Pole (-90 deg)
-    const double colat_rad = (90.0 + lat_deg) * astro::kDegToRad;
-    const double r_km = astro::kLunarRadiusKm * std::sin(colat_rad);
+    const double half_colat_rad = 0.5 * (90.0 + lat_deg) * astro::kDegToRad;
+    const double r_km = 2.0 * astro::kLunarRadiusKm * std::tan(half_colat_rad);
     const double lon_rad = lon_deg * astro::kDegToRad;
     return {r_km * std::cos(lon_rad), r_km * std::sin(lon_rad)};
 }
 
 std::pair<double, double> SouthPoleDEM::xy_km_to_latlon(double x_km, double y_km) noexcept {
     const double r_km = std::hypot(x_km, y_km);
-    const double sin_colat = std::clamp(r_km / astro::kLunarRadiusKm, 0.0, 0.999999);
-    const double colat_deg = std::asin(sin_colat) * astro::kRadToDeg;
+    const double colat_deg = 2.0 * std::atan(r_km / (2.0 * astro::kLunarRadiusKm)) * astro::kRadToDeg;
     const double lat_deg = -90.0 + colat_deg;
     const double lon_deg = (r_km < 1e-6) ? 0.0 : (std::atan2(y_km, x_km) * astro::kRadToDeg);
     return {lat_deg, lon_deg};
+}
+
+bool SouthPoleDEM::try_load_pds_lola_img() {
+    const std::array<const char*, 4> candidate_paths = {{
+        "data/LDEM_75S_240M.IMG",
+        "../data/LDEM_75S_240M.IMG",
+        "/home/arun/dev/nsa/data/LDEM_75S_240M.IMG",
+        "./LDEM_75S_240M.IMG"
+    }};
+
+    for (const char* path : candidate_paths) {
+        if (!std::filesystem::exists(path)) continue;
+        std::ifstream in(path, std::ios::binary);
+        if (!in.is_open()) continue;
+
+        const std::size_t total_samples = static_cast<std::size_t>(kLolaLines) * static_cast<std::size_t>(kLolaSamples);
+        const std::size_t expected_bytes = total_samples * sizeof(std::int16_t);
+
+        in.seekg(0, std::ios::end);
+        const auto file_size = static_cast<std::size_t>(in.tellg());
+        if (file_size < expected_bytes) continue;
+
+        in.seekg(0, std::ios::beg);
+        lola_pds_grid_.resize(total_samples);
+        in.read(reinterpret_cast<char*>(lola_pds_grid_.data()), static_cast<std::streamsize>(expected_bytes));
+        if (in.good() || in.gcount() == static_cast<std::streamsize>(expected_bytes)) {
+            using_real_lola_ = true;
+            data_source_label_ = "NASA LRO LOLA PDS GDR: LDEM_75S_240M.IMG (3812x3812 px, 240 m/pix, 75°S-90°S)";
+            return true;
+        }
+    }
+
+    lola_pds_grid_.clear();
+    using_real_lola_ = false;
+    data_source_label_ = "Parametric LOLA Fallback (data/LDEM_75S_240M.IMG not found)";
+    return false;
+}
+
+double SouthPoleDEM::sample_pds_lola_m(double x_km, double y_km) const noexcept {
+    // PDS Polar Stereographic grid:
+    // SAMPLE (col) = 1905.5 + y_km / 0.240
+    // LINE   (row) = 1905.5 - x_km / 0.240
+    const double samp_f = std::clamp(
+        kLolaCenterOffset + (y_km / kLolaScaleKm),
+        0.0,
+        static_cast<double>(kLolaSamples - 1) - 1e-4
+    );
+    const double line_f = std::clamp(
+        kLolaCenterOffset - (x_km / kLolaScaleKm),
+        0.0,
+        static_cast<double>(kLolaLines - 1) - 1e-4
+    );
+
+    const int s0 = static_cast<int>(std::floor(samp_f));
+    const int l0 = static_cast<int>(std::floor(line_f));
+    const int s1 = std::min(s0 + 1, kLolaSamples - 1);
+    const int l1 = std::min(l0 + 1, kLolaLines - 1);
+
+    const double ts = samp_f - static_cast<double>(s0);
+    const double tl = line_f - static_cast<double>(l0);
+
+    const double h00 = static_cast<double>(lola_pds_grid_[static_cast<std::size_t>(l0 * kLolaSamples + s0)]) * kLolaHeightFactorM;
+    const double h10 = static_cast<double>(lola_pds_grid_[static_cast<std::size_t>(l0 * kLolaSamples + s1)]) * kLolaHeightFactorM;
+    const double h01 = static_cast<double>(lola_pds_grid_[static_cast<std::size_t>(l1 * kLolaSamples + s0)]) * kLolaHeightFactorM;
+    const double h11 = static_cast<double>(lola_pds_grid_[static_cast<std::size_t>(l1 * kLolaSamples + s1)]) * kLolaHeightFactorM;
+
+    const double h0 = h00 * (1.0 - ts) + h10 * ts;
+    const double h1 = h01 * (1.0 - ts) + h11 * ts;
+    return h0 * (1.0 - tl) + h1 * tl;
 }
 
 SouthPoleDEM::SouthPoleDEM() {
@@ -124,8 +193,8 @@ SouthPoleDEM::SouthPoleDEM() {
         });
     };
 
-    // Real South Pole Craters (LOLA-calibrated coordinates, diameters, depths, and raised rims)
-    add_crater("Shackleton",  -89.67,    0.0, 10.5, 4150.0, 1850.0, 0.36);
+    // Real IAU/LOLA South Pole Craters & Massifs for 3D map annotations (and procedural fallback)
+    add_crater("Shackleton",  -89.67,  129.8, 10.5, 4150.0, 1850.0, 0.36);
     add_crater("de Gerlache", -88.48,  -87.1, 16.2, 3600.0, 1750.0, 0.42);
     add_crater("Shoemaker",   -88.10,   44.9, 25.9, 3850.0, 1550.0, 0.48);
     add_crater("Faustini",    -87.30,   77.0, 21.2, 3450.0, 1450.0, 0.45);
@@ -138,30 +207,31 @@ SouthPoleDEM::SouthPoleDEM() {
     add_crater("Wiechert J",  -85.60, -177.0, 17.0, 2900.0, 1200.0, 0.40);
     add_crater("Henson",      -88.55, -128.0, 21.5, 3400.0, 1450.0, 0.44);
 
-    // Real South Pole Massifs, Ridges & Plateaus (SPA Basin rim remnants)
-    add_massif("Connecting Ridge",        -89.45, -137.0,  9.5,  3.5,  42.0, 3550.0);
-    add_massif("Malapert Massif",         -85.96,    0.0, 22.0, 10.5,  88.0, 5050.0);
-    add_massif("Mons Mouton (Leibnitz B)",-84.65,   32.0, 26.0, 18.0, 115.0, 5200.0);
-    add_massif("Peak Near Shackleton",    -88.80,  123.5, 11.0,  6.5,  30.0, 2950.0);
-    add_massif("de Gerlache Massif",      -88.88,  -68.5, 10.5,  5.5, -25.0, 2550.0);
-    add_massif("Malapert Alpha Ridge",    -87.40,  -12.0, 15.0,  7.0,  65.0, 2850.0);
-    add_massif("Nobile West Ridge",       -85.20,   37.5, 14.0,  7.5,  20.0, 3450.0);
-    add_massif("Shackleton-Shoemaker Spur",-89.25,  15.0,  9.0,  4.5, -50.0, 2650.0);
+    add_massif("Connecting Ridge",        -89.44, -137.6,  9.5,  3.5,  42.0, 3550.0);
+    add_massif("Malapert Massif",         -85.99,    2.1, 22.0, 10.5,  88.0, 5050.0);
+    add_massif("Mons Mouton (Leibnitz B)",-84.80,   33.8, 26.0, 18.0, 115.0, 5200.0);
+    add_massif("Peak Near Shackleton",    -88.81,  123.5, 11.0,  6.5,  30.0, 2950.0);
+    add_massif("de Gerlache Massif",      -88.67,  -68.2, 10.5,  5.5, -25.0, 2550.0);
+    add_massif("Haworth West Ridge",      -86.89,  -18.5, 15.0,  7.0,  65.0, 2850.0);
+    add_massif("Nobile West Ridge",       -85.23,   36.6, 14.0,  7.5,  20.0, 3450.0);
 
-    // Precompute 512x512 elevation grid for ultra-fast raycasting and OpenGL mesh generation
-    elevation_grid_.resize(static_cast<std::size_t>(kGridSize * kGridSize));
-    for (int iy = 0; iy < kGridSize; ++iy) {
-        const double v = static_cast<double>(iy) / static_cast<double>(kGridSize - 1);
-        const double y_km = -kHalfExtentKm + v * (2.0 * kHalfExtentKm);
-        for (int ix = 0; ix < kGridSize; ++ix) {
-            const double u = static_cast<double>(ix) / static_cast<double>(kGridSize - 1);
-            const double x_km = -kHalfExtentKm + u * (2.0 * kHalfExtentKm);
-            elevation_grid_[static_cast<std::size_t>(iy * kGridSize + ix)] =
-                static_cast<float>(evaluate_procedural_lola_m(x_km, y_km));
+    // Attempt to load real NASA PDS LRO LOLA LDEM_75S_240M.IMG binary grid first
+    if (!try_load_pds_lola_img()) {
+        // Fallback only if binary file was removed
+        elevation_grid_.resize(static_cast<std::size_t>(kGridSize * kGridSize));
+        for (int iy = 0; iy < kGridSize; ++iy) {
+            const double v = static_cast<double>(iy) / static_cast<double>(kGridSize - 1);
+            const double y_km = -kHalfExtentKm + v * (2.0 * kHalfExtentKm);
+            for (int ix = 0; ix < kGridSize; ++ix) {
+                const double u = static_cast<double>(ix) / static_cast<double>(kGridSize - 1);
+                const double x_km = -kHalfExtentKm + u * (2.0 * kHalfExtentKm);
+                elevation_grid_[static_cast<std::size_t>(iy * kGridSize + ix)] =
+                    static_cast<float>(evaluate_procedural_lola_m(x_km, y_km));
+            }
         }
     }
 
-    // Populate curated Artemis III candidate regions & reference sites
+    // Populate curated Artemis III candidate regions & reference sites at their exact LOLA coordinates
     struct SiteSeed {
         const char* id;
         const char* name;
@@ -179,35 +249,35 @@ SouthPoleDEM::SouthPoleDEM() {
             "connecting_ridge",
             "Connecting Ridge (Shackleton-de Gerlache)",
             "Artemis III Candidate",
-            -89.45, -137.0, 2.5,
+            -89.444, -137.56, 2.5,
             "High narrow ridge connecting Shackleton and de Gerlache rims; one of the highest-illumination 'Peaks of Eternal Light' on the Moon.",
             "Direct walking/rover access to both Shackleton and de Gerlache Permanently Shadowed Regions (PSRs) for volatile ice sampling.",
             "Exceptional solar power (>85% illumination in summer), moderate nearside terrain horizon allows strong Direct-to-Earth windows."
         },
         {
             "shackleton_rim",
-            "Shackleton Crater Rim (Earthward Crest)",
+            "Shackleton Crater Rim (Poleward Crest)",
             "Artemis III Candidate",
-            -89.38, 0.0, 2.5,
-            "Elevated Earthward rim crest of Shackleton Crater right on the 0-degree nearside prime meridian.",
+            -89.779, -156.56, 2.5,
+            "Elevated rim crest of Shackleton Crater adjacent to the Lunar South Pole.",
             "Immediate rim overlook of Shackleton's 4.2 km deep cold-trap interior containing water-ice deposits.",
-            "Unobstructed view toward Earth along the 0 deg meridian alongside near-continuous summer grazing sunlight."
+            "Commands one of the longest quasi-continuous solar illumination periods anywhere on the lunar surface."
         },
         {
             "de_gerlache_rim_1",
             "de Gerlache Rim 1 (Massif Crest)",
             "Artemis III Candidate",
-            -88.88, -68.5, 2.5,
+            -88.668, -68.19, 2.5,
             "Prominent massif crest overlooking the northeast rim of de Gerlache Crater.",
             "High-priority lunar highland crust and adjacent volatile cold traps in de Gerlache crater.",
-            "High local elevation (+2.4 km) clears most surrounding crater rims for both solar arrays and DTE high-gain antennas."
+            "High local elevation (+1.8 km) clears surrounding crater rims for both solar arrays and DTE high-gain antennas."
         },
         {
             "malapert_massif",
             "Malapert Massif Summit",
             "Artemis III Candidate",
-            -85.96, 0.0, 2.5,
-            "Towering 5 km mountain along the South Pole-Aitken basin rim at 0 deg longitude facing Earth.",
+            -85.986, 2.10, 2.5,
+            "Towering 5.2 km mountain along the South Pole-Aitken basin rim near 0 deg longitude facing Earth.",
             "Ancient lunar highland massif ejecta and South Pole-Aitken basin impact melt stratigraphy.",
             "Premier Direct-to-Earth (DTE) communication relay and landing site with commanding line-of-sight over nearside terrain."
         },
@@ -215,46 +285,46 @@ SouthPoleDEM::SouthPoleDEM() {
             "mons_mouton",
             "Mons Mouton (Leibnitz Beta Plateau)",
             "Artemis III Candidate",
-            -84.65, 32.0, 2.5,
-            "Broad, flat-topped 5.4 km high mountain plateau near Nobile and Amundsen craters.",
+            -84.801, 33.80, 2.5,
+            "Broad, flat-topped 5.8 km high mountain plateau near Nobile and Amundsen craters.",
             "Over 60 km wide benign plateau surface near dark craters; historical VIPER/Artemis target region.",
-            "Highest absolute elevation at the South Pole; minimal horizon obstruction yields superb solar and DTE availability."
+            "Highest plateau at the South Pole; minimal horizon obstruction yields superb solar and DTE availability."
         },
         {
             "peak_near_shackleton",
             "Peak Near Shackleton",
             "Artemis III Candidate",
-            -88.80, 123.5, 2.5,
-            "Isolated 2.8 km massif on the farside-east sector near Shackleton and Slater craters.",
+            -88.808, 123.54, 2.5,
+            "Isolated massif on the farside-east sector near Shackleton and Slater craters.",
             "Samples ancient pre-Nectarian South Pole-Aitken rim material with nearby cold traps.",
-            "Strong solar power generation, but central polar ridges partially mask low-elevation Earth libration states."
+            "Strong solar power generation, while central polar ridges partially mask low-elevation Earth libration states."
         },
         {
             "haworth_rim",
-            "Haworth Crater North Rim",
+            "Haworth Crater Rim Crest",
             "Artemis III Candidate",
-            -87.40, -12.0, 2.5,
-            "Ridge crest between Haworth Crater and the southern flank of Malapert Massif.",
+            -86.889, -18.48, 2.5,
+            "Elevated rim crest along Haworth Crater southwest of Malapert Massif.",
             "Access to Haworth Crater's ancient ultra-cold PSRs (< 40 K) capable of trapping CO2, NH3, and H2O.",
-            "Noticeable northern horizon blockage (~3-4 deg) from Malapert Massif requires careful DTE comm window scheduling."
+            "Experiences partial northern horizon masking from Malapert Massif, requiring scheduled DTE comm windows."
         },
         {
             "nobile_rim_1",
-            "Nobile Rim 1 (West Ridge)",
+            "Nobile Rim 1 (West Highland Crest)",
             "Artemis III Candidate",
-            -85.20, 37.5, 2.5,
-            "Elevated western rim segment of Nobile Crater with gentle local slopes and mini-PSRs.",
+            -85.228, 36.62, 2.5,
+            "Towering 6.8 km highland massif along the western rim of Nobile Crater.",
             "Shallow subsurface water-ice stability zones accessible to short-duration EVA or rover drills.",
-            "Good balance of solar illumination and Earth visibility, with mild eastern horizon masking."
+            "Commanding +6.8 km elevation provides outstanding Direct-to-Earth and solar horizon clearance."
         },
         {
             "shackleton_floor_psr",
             "Shackleton Interior Floor (PSR Reference)",
             "PSR Reference",
-            -89.67, 0.0, 2.5,
-            "Deep interior floor (-3.8 km) inside Shackleton Crater — Permanently Shadowed Region (PSR) comparison site.",
+            -89.629, 118.94, 2.5,
+            "Deep interior floor (-2.86 km) inside Shackleton Crater — Permanently Shadowed Region (PSR) comparison site.",
             "Direct in-situ water ice and volatile cold trap (~40-50 K surface temperature).",
-            "100% permanently shadowed by +10 deg crater walls: 0% solar power and 0% Direct-to-Earth comm (requires rim relay & battery/RTG)."
+            "100% permanently shadowed by steep crater walls: 0% solar power and 0% Direct-to-Earth comm (requires rim relay & battery/RTG)."
         }
     }};
 
@@ -265,11 +335,11 @@ SouthPoleDEM::SouthPoleDEM() {
         double best_y_km = base_y_km;
         double ground_alt_m = sample_elevation_m(base_x_km, base_y_km);
 
-        // Snap rim/massif candidate sites to the local topographic crest within a 2.5 km landing ellipse
+        // Snap rim/massif candidate sites to the local topographic crest within a 1.5 km landing ellipse
         if (std::string_view(s.category) != "PSR Reference") {
-            for (double dy = -2.5; dy <= 2.5; dy += 0.25) {
-                for (double dx = -2.5; dx <= 2.5; dx += 0.25) {
-                    if (dx * dx + dy * dy > 6.25) continue;
+            for (double dy = -1.5; dy <= 1.5; dy += 0.24) {
+                for (double dx = -1.5; dx <= 1.5; dx += 0.24) {
+                    if (dx * dx + dy * dy > 2.25) continue;
                     const double h = sample_elevation_m(base_x_km + dx, base_y_km + dy);
                     if (h > ground_alt_m) {
                         ground_alt_m = h;
@@ -301,32 +371,27 @@ SouthPoleDEM::SouthPoleDEM() {
 }
 
 double SouthPoleDEM::evaluate_procedural_lola_m(double x_km, double y_km) const noexcept {
-    // Broad South Pole-Aitken vs Highland dichotomy baseline
     double elev_m = -250.0 + 180.0 * std::tanh(x_km / 65.0) + regolith_roughness_m(x_km, y_km);
 
-    // Superimpose bowl-shaped & complex craters with raised ejecta rims
     for (const auto& c : craters_) {
         const double d_km = std::hypot(x_km - c.x_km, y_km - c.y_km);
         const double u = d_km / c.radius_km;
         if (u < 2.4) {
             if (u <= 1.0) {
-                // Interior bowl with flattened complex floor and raised rim lip at u = 1.0
                 double wall_t = 0.0;
                 if (u > c.flat_floor_frac) {
                     const double s = (u - c.flat_floor_frac) / (1.0 - c.flat_floor_frac);
-                    wall_t = s * s * (3.0 - 2.0 * s); // Smoothstep wall
+                    wall_t = s * s * (3.0 - 2.0 * s);
                 }
                 const double interior_m = -c.depth_m * (1.0 - wall_t) + c.rim_height_m * wall_t;
                 elev_m += interior_m;
             } else {
-                // Exterior ejecta blanket decaying smoothly from rim crest
                 const double decay = std::exp(-2.6 * (u - 1.0));
                 elev_m += c.rim_height_m * decay;
             }
         }
     }
 
-    // Superimpose major South Pole massifs, plateaus, and connecting ridges
     for (const auto& m : massifs_) {
         const double dx = x_km - m.x_km;
         const double dy = y_km - m.y_km;
@@ -338,9 +403,7 @@ double SouthPoleDEM::evaluate_procedural_lola_m(double x_km, double y_km) const 
         const double q = (rx * rx) / (2.0 * m.sigma_major_km * m.sigma_major_km)
                        + (ry * ry) / (2.0 * m.sigma_minor_km * m.sigma_minor_km);
         if (q < 8.0) {
-            // Flat-topped plateau behavior for Mons Mouton, sharp ridge for others
-            const double profile = std::exp(-q);
-            elev_m += m.height_m * profile;
+            elev_m += m.height_m * std::exp(-q);
         }
     }
 
@@ -348,6 +411,10 @@ double SouthPoleDEM::evaluate_procedural_lola_m(double x_km, double y_km) const 
 }
 
 double SouthPoleDEM::sample_elevation_m(double x_km, double y_km) const noexcept {
+    if (using_real_lola_) {
+        return sample_pds_lola_m(x_km, y_km);
+    }
+
     if (x_km <= -kHalfExtentKm || x_km >= kHalfExtentKm ||
         y_km <= -kHalfExtentKm || y_km >= kHalfExtentKm) {
         return evaluate_procedural_lola_m(x_km, y_km);
@@ -370,7 +437,7 @@ double SouthPoleDEM::sample_elevation_m(double x_km, double y_km) const noexcept
 }
 
 std::array<float, 3> SouthPoleDEM::sample_normal(double x_km, double y_km) const noexcept {
-    constexpr double eps_km = 0.35;
+    constexpr double eps_km = 0.25;
     const double hL = sample_elevation_m(x_km - eps_km, y_km) * 1e-3;
     const double hR = sample_elevation_m(x_km + eps_km, y_km) * 1e-3;
     const double hD = sample_elevation_m(x_km, y_km - eps_km) * 1e-3;
@@ -403,19 +470,19 @@ HorizonMask SouthPoleDEM::compute_horizon_mask(
     // Raymarch along each azimuth bin in the South Pole Grid frame:
     // Azimuth = 0 deg -> +x_km direction (0 deg Earthward meridian)
     // Azimuth = 90 deg -> +y_km direction (+90E meridian)
+    // Because LDEM_75S_240M.IMG covers [-457 km, +457 km] at 240 m/pixel,
+    // we march from 0.24 km out to 220 km!
     for (int i = 0; i < kHorizonBins; ++i) {
         const double az_deg = static_cast<double>(i) * kHorizonStepDeg;
         const double az_rad = az_deg * astro::kDegToRad;
         const double dir_x = std::cos(az_rad);
         const double dir_y = std::sin(az_rad);
 
-        // Baseline geometric horizon on a smooth sphere of radius R_Moon
-        double max_el_deg = -2.2;
+        double max_el_deg = -2.5;
         double best_dist_km = 15.0;
 
-        // Adaptive radial step from 0.25 km out to 165 km
-        double d_km = 0.25;
-        while (d_km <= 165.0) {
+        double d_km = 0.24;
+        while (d_km <= 220.0) {
             const double tx_km = site_x_km + d_km * dir_x;
             const double ty_km = site_y_km + d_km * dir_y;
             const double target_elev_km = sample_elevation_m(tx_km, ty_km) * 1e-3;
@@ -435,8 +502,8 @@ HorizonMask SouthPoleDEM::compute_horizon_mask(
                 best_dist_km = d_km;
             }
 
-            // Step size grows gently with distance (fine near lander, coarser far away)
-            d_km += (d_km < 5.0) ? 0.20 : ((d_km < 25.0) ? 0.45 : 1.0);
+            // 240 m step in near-field (< 15 km), 480 m in mid-field (< 60 km), 960 m in far-field
+            d_km += (d_km < 15.0) ? 0.24 : ((d_km < 60.0) ? 0.48 : 0.96);
         }
 
         mask.samples[static_cast<std::size_t>(i)] = HorizonSample{
@@ -456,7 +523,7 @@ LandingSite SouthPoleDEM::create_site_at_latlon(
     double mast_height_m,
     std::string description
 ) const {
-    const double clamped_lat = std::clamp(lat_deg, -90.0, -80.0);
+    const double clamped_lat = std::clamp(lat_deg, -90.0, -76.0);
     const auto [x_km, y_km] = latlon_to_xy_km(clamped_lat, lon_deg);
     const double ground_alt_m = sample_elevation_m(x_km, y_km);
     astro::SelenographicCoord coord{
@@ -470,9 +537,9 @@ LandingSite SouthPoleDEM::create_site_at_latlon(
         .name = std::move(name),
         .region_category = "Custom Explorer Site",
         .description = std::move(description),
-        .science_value = "User-selected surface coordinate on the Lunar South Pole DEM.",
+        .science_value = "User-selected surface coordinate on the NASA LRO LOLA South Pole DEM.",
         .engineering_notes = std::format(
-            "Raycasted 360 deg horizon at ({:.3f} deg, {:.3f} deg), Ground Elevation: {:.0f} m, Mast: {:.1f} m.",
+            "Raycasted 360 deg LOLA horizon at ({:.3f} deg, {:.3f} deg), Ground Elevation: {:.0f} m, Mast: {:.1f} m.",
             clamped_lat, lon_deg, ground_alt_m, mast_height_m
         ),
         .coord = coord,
@@ -541,7 +608,7 @@ std::expected<void, std::string> SouthPoleDEM::save_horizon_csv(
         return std::unexpected(std::format("Failed to open '{}' for writing", filepath));
     }
 
-    out << std::format("# Lunar South Pole 360-Degree Horizon Mask\n");
+    out << std::format("# Lunar South Pole 360-Degree Horizon Mask (NASA LRO LOLA LDEM_75S_240M)\n");
     out << std::format("# Site: {} ({:.4f} deg Lat, {:.4f} deg Lon, {:.1f} m Alt, {:.1f} m Mast)\n",
                        site.name, site.coord.lat_deg, site.coord.lon_deg, site.coord.alt_m, site.mast_height_m);
     out << "azimuth_deg,elevation_deg,obstacle_distance_km\n";

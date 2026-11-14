@@ -3,6 +3,7 @@
 #include "astro/ephemeris.hpp"
 
 #include <array>
+#include <cstdint>
 #include <expected>
 #include <string>
 #include <string_view>
@@ -56,6 +57,10 @@ class SouthPoleDEM {
 public:
     SouthPoleDEM();
 
+    // True if backed by official NASA LRO LOLA PDS binary DEM (.IMG)
+    [[nodiscard]] bool using_real_lola_data() const noexcept { return using_real_lola_; }
+    [[nodiscard]] const std::string& data_source_label() const noexcept { return data_source_label_; }
+
     // Sample terrain elevation (meters relative to 1737.4 km sphere) at Polar Stereographic (x_km, y_km)
     // Convention: (0,0) = South Pole (-90 deg lat)
     // +x_km = along 0 deg longitude (Earthward)
@@ -65,7 +70,7 @@ public:
     // Sample surface normal in Polar Stereographic (nx, ny, nz)
     [[nodiscard]] std::array<float, 3> sample_normal(double x_km, double y_km) const noexcept;
 
-    // Coordinate conversions between Selenographic (lat, lon) and South Pole Stereographic (x_km, y_km)
+    // Exact NASA PDS Polar Stereographic conversions between Selenographic (lat, lon) and (x_km, y_km)
     [[nodiscard]] static std::pair<double, double> latlon_to_xy_km(double lat_deg, double lon_deg) noexcept;
     [[nodiscard]] static std::pair<double, double> xy_km_to_latlon(double x_km, double y_km) noexcept;
 
@@ -79,7 +84,7 @@ public:
     [[nodiscard]] const std::vector<LandingSite>& sites() const noexcept { return sites_; }
     [[nodiscard]] std::vector<LandingSite>& sites_mutable() noexcept { return sites_; }
 
-    // Create a new site at arbitrary (lat_deg, lon_deg) or (x_km, y_km) and raycast its horizon
+    // Create a new site at arbitrary (lat_deg, lon_deg) and raycast its horizon
     [[nodiscard]] LandingSite create_site_at_latlon(
         std::string name,
         double lat_deg,
@@ -122,16 +127,29 @@ private:
         double height_m;
     };
 
+    bool using_real_lola_ = false;
+    std::string data_source_label_ = "Parametric LOLA Approximation";
+
+    // NASA PDS LRO LOLA LDEM_75S_240M.IMG binary grid (3812 x 3812 int16, 0.5 m scale, 240 m/pixel)
+    static constexpr int kLolaLines = 3812;
+    static constexpr int kLolaSamples = 3812;
+    static constexpr double kLolaScaleKm = 0.240;
+    static constexpr double kLolaCenterOffset = 1905.5;
+    static constexpr double kLolaHeightFactorM = 0.5;
+    std::vector<std::int16_t> lola_pds_grid_;
+
     std::vector<CraterModel> craters_;
     std::vector<MassifModel> massifs_;
     std::vector<NamedFeature> features_;
     std::vector<LandingSite> sites_;
 
-    // Precomputed 512x512 fast lookup grid over [-160 km, +160 km] for instant raycasting & 3D rendering
+    // Fallback 512x512 lookup grid if binary PDS file is not present
     static constexpr int kGridSize = 512;
     static constexpr double kHalfExtentKm = 160.0;
     std::vector<float> elevation_grid_;
 
+    bool try_load_pds_lola_img();
+    [[nodiscard]] double sample_pds_lola_m(double x_km, double y_km) const noexcept;
     [[nodiscard]] double evaluate_procedural_lola_m(double x_km, double y_km) const noexcept;
 };
 

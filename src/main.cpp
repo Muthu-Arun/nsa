@@ -50,7 +50,8 @@ int run_cli_report(int argc, char** argv) {
 
     std::println("================================================================================================================");
     std::println("  ARTEMIS HORIZON // LUNAR SOUTH POLE MISSION PLANNER — C++23 ASTRODYNAMICS & TERRAIN RAYCAST REPORT");
-    std::println("  Epoch Start: {} | Duration: {:.2f} Earth Days | Step: {:.1f} Hours",
+    std::println("  Terrain Data : {}", dem.data_source_label());
+    std::println("  Epoch Start  : {} | Duration: {:.2f} Earth Days | Step: {:.1f} Hours",
                  start_dt.to_iso_string(), cfg.duration_days, cfg.time_step_hours);
     std::println("================================================================================================================");
     std::println("{:<40} | {:>14} | {:>7} | {:>7} | {:>7} | {:>7} | {:>8} | {:>6}",
