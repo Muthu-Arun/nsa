@@ -34,9 +34,16 @@ AppUI::AppUI() {
     traverse_cfg_.start_jd = config_.start_jd;
     load_preset_traverse(0);
 
+    crater_targets_ = mission::MissionAnalyzer::build_crater_targets(dem_);
+    descent_cfg_.touchdown_jd = config_.start_jd;
+    descent_cfg_.approach_azimuth_deg = 315.0;
+    descent_cfg_.approach_glide_angle_deg = 18.0;
+
     recompute_all();
     recompute_annual_sweep();
     recompute_traverse();
+    recompute_all_crater_landings();
+    recompute_crater_landing();
 }
 
 bool AppUI::initialize() {
@@ -164,6 +171,26 @@ void AppUI::recompute_traverse() {
         traverse_cfg_.start_jd = summaries_[selected_site_idx_].timeline[s_idx].julian_date;
     }
     traverse_result_ = mission::MissionAnalyzer::analyze_traverse(dem_, traverse_waypoints_, traverse_cfg_);
+}
+
+void AppUI::recompute_crater_landing() {
+    if (crater_targets_.empty()) return;
+    selected_crater_idx_ = std::clamp(selected_crater_idx_, 0, static_cast<int>(crater_targets_.size()) - 1);
+    descent_cfg_.touchdown_jd = config_.start_jd;
+    if (!summaries_.empty() && !summaries_[selected_site_idx_].timeline.empty()) {
+        const int s_idx = std::clamp(
+            current_step_idx_, 0, static_cast<int>(summaries_[selected_site_idx_].timeline.size()) - 1
+        );
+        descent_cfg_.touchdown_jd = summaries_[selected_site_idx_].timeline[s_idx].julian_date;
+    }
+    crater_landing_result_ = mission::MissionAnalyzer::analyze_crater_landing(
+        dem_, crater_targets_[selected_crater_idx_], descent_cfg_
+    );
+}
+
+void AppUI::recompute_all_crater_landings() {
+    descent_cfg_.touchdown_jd = config_.start_jd;
+    all_crater_results_ = mission::MissionAnalyzer::analyze_all_crater_landings(dem_, descent_cfg_);
 }
 
 bool AppUI::export_deck_screenshots(int window_w, int window_h) {
@@ -1112,6 +1139,52 @@ void AppUI::draw_3d_terrain_panel() {
         }
     }
 
+    // Draw 3D Crater Powered Descent Trajectory Arc & Touchdown Pad
+    if (show_descent_on_3d_ && !crater_landing_result_.trajectory.empty()) {
+        const auto& traj = crater_landing_result_.trajectory;
+        for (std::size_t i = 0; i + 1 < traj.size(); ++i) {
+            const auto& s0 = traj[i];
+            const auto& s1 = traj[i + 1];
+            const auto p0 = renderer_.project_to_screen(s0.x_km, s0.y_km, s0.spacecraft_elev_m * 1e-3, vp_w, vp_h);
+            const auto p1 = renderer_.project_to_screen(s1.x_km, s1.y_km, s1.spacecraft_elev_m * 1e-3, vp_w, vp_h);
+            if (!p0.visible || !p1.visible) continue;
+
+            ImU32 arc_col = IM_COL32(80, 235, 255, 235);
+            if (s1.rim_hazard) {
+                arc_col = IM_COL32(255, 65, 75, 255); // Red crater wall collision / clearance warning
+            } else if (s1.phase == 1) {
+                arc_col = IM_COL32(255, 185, 55, 225); // Braking phase (Gold/Amber)
+            } else if (s1.phase == 2) {
+                arc_col = IM_COL32(65, 245, 190, 245); // Approach over crater rim (Cyan-Green)
+            } else {
+                arc_col = IM_COL32(255, 110, 245, 255); // Terminal vertical descent (Magenta)
+            }
+
+            dl->AddLine(
+                ImVec2(img_pos.x + p0.screen_x, img_pos.y + p0.screen_y),
+                ImVec2(img_pos.x + p1.screen_x, img_pos.y + p1.screen_y),
+                arc_col, 2.8f
+            );
+        }
+
+        // Draw Touchdown Target Beacon on Crater Floor/Rim
+        const auto& tgt = crater_landing_result_.target;
+        const auto td_proj = renderer_.project_to_screen(tgt.x_km, tgt.y_km, tgt.elev_m * 1e-3, vp_w, vp_h);
+        if (td_proj.visible) {
+            const ImVec2 p(img_pos.x + td_proj.screen_x, img_pos.y + td_proj.screen_y);
+            const ImU32 td_col = crater_landing_result_.landing_feasible
+                ? IM_COL32(60, 255, 155, 255)
+                : IM_COL32(255, 75, 85, 255);
+            dl->AddCircle(p, 10.0f, td_col, 24, 2.2f);
+            dl->AddCircleFilled(p, 4.5f, td_col);
+            dl->AddText(
+                ImVec2(p.x + 12.0f, p.y - 8.0f),
+                td_col,
+                std::format("TOUCHDOWN: {}", tgt.crater_name).c_str()
+            );
+        }
+    }
+
     // Legend overlay for 3D vectors in top-left of 3D viewport
     dl->AddRectFilled(
         ImVec2(img_pos.x + 8.0f, img_pos.y + 8.0f),
@@ -1526,6 +1599,212 @@ void AppUI::draw_comparison_and_timeline_panel() {
                 }
             }
 
+            ImGui::EndTabItem();
+        }
+
+        // TAB 5: Multi-Crater Powered Descent & Touchdown Simulator
+        if (ImGui::BeginTabItem("5. Crater Powered Descent & Landing Sim")) {
+            if (!crater_targets_.empty()) {
+                ImGui::SetNextItemWidth(340.0f);
+                if (ImGui::BeginCombo("Target Crater", crater_targets_[selected_crater_idx_].name.c_str())) {
+                    for (int i = 0; i < static_cast<int>(crater_targets_.size()); ++i) {
+                        const bool is_sel = (i == selected_crater_idx_);
+                        const std::string lbl = std::format(
+                            "{} [{} | {:.0f} m]",
+                            crater_targets_[i].name, crater_targets_[i].zone_type, crater_targets_[i].elev_m
+                        );
+                        if (ImGui::Selectable(lbl.c_str(), is_sel)) {
+                            selected_crater_idx_ = i;
+                            recompute_crater_landing();
+                            camera_.target_x_km = static_cast<float>(crater_targets_[i].x_km);
+                            camera_.target_y_km = static_cast<float>(crater_targets_[i].y_km);
+                        }
+                        if (is_sel) ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::EndCombo();
+                }
+
+                ImGui::SameLine();
+                if (ImGui::Button("Auto-Optimize Safe Corridor")) {
+                    descent_cfg_.approach_azimuth_deg = crater_landing_result_.optimal_azimuth_deg;
+                    recompute_crater_landing();
+                    descent_cfg_.approach_glide_angle_deg = std::clamp(
+                        std::max(14.0, crater_landing_result_.min_required_glide_angle_deg + 1.5),
+                        8.0, 32.0
+                    );
+                    recompute_crater_landing();
+                    camera_.target_x_km = static_cast<float>(crater_landing_result_.target.x_km);
+                    camera_.target_y_km = static_cast<float>(crater_landing_result_.target.y_km);
+                    status_banner_msg_ = std::format(
+                        "Optimized approach corridor for {}: Azimuth {:.0f}°, Glide Slope {:.1f}° (Rim Clearance +{:.0f} m)",
+                        crater_landing_result_.target.name,
+                        descent_cfg_.approach_azimuth_deg,
+                        descent_cfg_.approach_glide_angle_deg,
+                        crater_landing_result_.min_rim_clearance_m
+                    );
+                    status_is_error_ = false;
+                }
+
+                ImGui::SameLine();
+                if (ImGui::Button("Center 3D Camera")) {
+                    camera_.target_x_km = static_cast<float>(crater_landing_result_.target.x_km);
+                    camera_.target_y_km = static_cast<float>(crater_landing_result_.target.y_km);
+                    camera_.distance_km = 95.0f;
+                }
+
+                ImGui::SameLine();
+                if (ImGui::Button("Export Crater CSVs")) {
+                    recompute_all_crater_landings();
+                    auto r1 = mission::MissionAnalyzer::export_crater_landing_csv(
+                        crater_landing_result_, "active_crater_descent_profile.csv"
+                    );
+                    auto r2 = mission::MissionAnalyzer::export_crater_comparison_csv(
+                        all_crater_results_, "crater_landing_comparison.csv"
+                    );
+                    status_banner_msg_ = (r1.has_value() && r2.has_value())
+                        ? "Exported active_crater_descent_profile.csv and crater_landing_comparison.csv"
+                        : "Error exporting crater landing CSV files";
+                    status_is_error_ = !(r1.has_value() && r2.has_value());
+                }
+
+                ImGui::SameLine();
+                ImGui::Checkbox("3D Descent Arc", &show_descent_on_3d_);
+
+                // Parameter sliders row
+                bool d_changed = false;
+                float az_f = static_cast<float>(descent_cfg_.approach_azimuth_deg);
+                float gl_f = static_cast<float>(descent_cfg_.approach_glide_angle_deg);
+                float mass_f = static_cast<float>(descent_cfg_.wet_mass_kg);
+                float isp_f = static_cast<float>(descent_cfg_.isp_s);
+
+                ImGui::SetNextItemWidth(135.0f);
+                if (ImGui::SliderFloat("Approach Az (°)", &az_f, 0.0f, 359.0f, "%.0f°")) {
+                    descent_cfg_.approach_azimuth_deg = az_f;
+                    d_changed = true;
+                }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(135.0f);
+                if (ImGui::SliderFloat("Glide Angle (°)", &gl_f, 6.0f, 35.0f, "%.1f°")) {
+                    descent_cfg_.approach_glide_angle_deg = gl_f;
+                    d_changed = true;
+                }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(125.0f);
+                if (ImGui::SliderFloat("Wet Mass (kg)", &mass_f, 8000.0f, 30000.0f, "%.0f")) {
+                    descent_cfg_.wet_mass_kg = mass_f;
+                    d_changed = true;
+                }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(110.0f);
+                if (ImGui::SliderFloat("Isp (s)", &isp_f, 290.0f, 450.0f, "%.0f s")) {
+                    descent_cfg_.isp_s = isp_f;
+                    d_changed = true;
+                }
+                if (d_changed) {
+                    recompute_crater_landing();
+                }
+
+                // Verdict & GNC sensor mode banner
+                ImGui::SameLine();
+                ImGui::TextColored(
+                    crater_landing_result_.landing_feasible ? color_green() : color_red(),
+                    "%s", crater_landing_result_.verdict_summary.c_str()
+                );
+
+                ImGui::TextColored(
+                    color_muted(),
+                    "Crater: %s (Ø %.1f km, Depth %.1f km) | GNC Sensor Mode: %s | Optimal Azimuth: %.0f° | Min Glide Angle for Rim: %.1f°",
+                    crater_landing_result_.target.crater_name.c_str(),
+                    crater_landing_result_.target.crater_diameter_km,
+                    crater_landing_result_.target.crater_depth_km,
+                    crater_landing_result_.nav_sensor_mode.c_str(),
+                    crater_landing_result_.optimal_azimuth_deg,
+                    crater_landing_result_.min_required_glide_angle_deg
+                );
+
+                // Dual Plots: Approach Terrain Cross-Section vs Spacecraft Trajectory & 360-deg Crater Rim Clearance Profile
+                const int nt = static_cast<int>(crater_landing_result_.trajectory.size());
+                if (nt > 1) {
+                    std::vector<double> dr_km(nt), sc_el(nt), tr_el(nt), safe_el(nt);
+                    double min_y = 1e9, max_y = -1e9;
+                    for (int i = 0; i < nt; ++i) {
+                        const auto& s = crater_landing_result_.trajectory[i];
+                        dr_km[i] = s.downrange_km;
+                        sc_el[i] = s.spacecraft_elev_m;
+                        tr_el[i] = s.terrain_elev_m;
+                        safe_el[i] = s.terrain_elev_m + descent_cfg_.min_safe_clearance_m;
+                        if (s.downrange_km <= 45.0) {
+                            min_y = std::min({min_y, s.terrain_elev_m - 400.0, s.spacecraft_elev_m - 400.0});
+                            max_y = std::max({max_y, s.terrain_elev_m + 600.0, s.spacecraft_elev_m + 600.0});
+                        }
+                    }
+
+                    const ImVec2 avail = ImGui::GetContentRegionAvail();
+                    const float half_w = avail.x * 0.52f - 6.0f;
+
+                    if (ImPlot::BeginPlot("Crater Wall Cross-Section vs. Powered Descent Glide Path (Final 45 km)", ImVec2(half_w, avail.y - 4.0f))) {
+                        ImPlot::SetupAxes("Downrange Distance to Crater Pad (km)", "Elevation rel. 1737.4 km Sphere (m)");
+                        ImPlot::SetupAxesLimits(0.0, 45.0, min_y, std::min(12000.0, max_y), ImGuiCond_Always);
+
+                        ImPlot::SetNextFillStyle(ImVec4(0.32f, 0.38f, 0.48f, 0.45f));
+                        ImPlot::PlotShaded("LOLA Crater Rim & Floor Terrain (m)", dr_km.data(), tr_el.data(), nt, -5000.0);
+                        ImPlot::SetNextLineStyle(color_muted(), 2.0f);
+                        ImPlot::PlotLine("LOLA Crater Rim & Floor Terrain (m)", dr_km.data(), tr_el.data(), nt);
+
+                        ImPlot::SetNextLineStyle(color_red(), 1.3f);
+                        ImPlot::PlotLine("Min Safe Rim Clearance (+150 m)", dr_km.data(), safe_el.data(), nt);
+
+                        ImPlot::SetNextLineStyle(
+                            crater_landing_result_.rim_clearance_ok ? color_green() : color_red(),
+                            2.8f
+                        );
+                        ImPlot::PlotLine("Spacecraft Descent Trajectory (m)", dr_km.data(), sc_el.data(), nt);
+
+                        ImPlot::EndPlot();
+                    }
+
+                    ImGui::SameLine();
+
+                    // Right side: 360-deg Azimuth Rim Clearance Profile
+                    std::array<double, 72> az_deg_arr{};
+                    std::array<double, 72> min_limit_arr{};
+                    for (int k = 0; k < 72; ++k) {
+                        az_deg_arr[k] = static_cast<double>(k * 5);
+                        min_limit_arr[k] = descent_cfg_.min_safe_clearance_m;
+                    }
+
+                    if (ImPlot::BeginPlot("360° Crater Rim Clearance Corridor Scan (Min Clearance vs. Approach Azimuth)", ImVec2(avail.x - half_w - 8.0f, avail.y - 4.0f))) {
+                        ImPlot::SetupAxes("Approach Azimuth around Crater (0°..360°)", "Min Rim Clearance (m)");
+                        ImPlot::SetupAxesLimits(0.0, 355.0, -2500.0, 4500.0, ImGuiCond_Always);
+
+                        ImPlot::SetNextFillStyle(ImVec4(0.18f, 0.82f, 0.96f, 0.22f));
+                        ImPlot::PlotShaded(
+                            "Min Terrain Clearance (m)",
+                            az_deg_arr.data(),
+                            crater_landing_result_.azimuth_clearance_profile_m.data(),
+                            72, 0.0
+                        );
+                        ImPlot::SetNextLineStyle(color_cyan(), 2.2f);
+                        ImPlot::PlotLine(
+                            "Min Terrain Clearance (m)",
+                            az_deg_arr.data(),
+                            crater_landing_result_.azimuth_clearance_profile_m.data(),
+                            72
+                        );
+
+                        ImPlot::SetNextLineStyle(color_red(), 1.5f);
+                        ImPlot::PlotLine("Safe Clearance Threshold (+150 m)", az_deg_arr.data(), min_limit_arr.data(), 72);
+
+                        // Mark current selected azimuth
+                        const double cur_az_x[1] = {crater_landing_result_.approach_azimuth_deg};
+                        const double cur_az_y[1] = {crater_landing_result_.min_rim_clearance_m};
+                        ImPlot::SetNextMarkerStyle(ImPlotMarker_Diamond, 8.0f, color_gold(), 2.0f, color_gold());
+                        ImPlot::PlotScatter("Selected Azimuth", cur_az_x, cur_az_y, 1);
+
+                        ImPlot::EndPlot();
+                    }
+                }
+            }
             ImGui::EndTabItem();
         }
 
