@@ -577,4 +577,518 @@ std::expected<void, std::string> MissionAnalyzer::export_traverse_csv(
     return {};
 }
 
+std::vector<CraterTarget> MissionAnalyzer::build_crater_targets(
+    const terrain::SouthPoleDEM& dem
+) {
+    struct Seed {
+        const char* name;
+        const char* crater_name;
+        const char* zone_type;
+        double diam_km;
+        double depth_km;
+        double lat_deg;
+        double lon_deg;
+        const char* science;
+    };
+
+    const std::array<Seed, 10> seeds = {{
+        {
+            "Shackleton Crater — Poleward Rim Crest",
+            "Shackleton", "Rim Crest", 21.0, 4.2, -89.779, -156.34,
+            "Quasi-permanent solar illumination on rim crest directly overlooking Shackleton's cold-trap floor."
+        },
+        {
+            "Shackleton Crater — Deep PSR Floor",
+            "Shackleton", "Crater Floor (PSR)", 21.0, 4.2, -89.629, 118.94,
+            "Direct access to permanent cryogenic water-ice deposits (~90 K) at -2836 m depth; requires steep rim-clearing descent."
+        },
+        {
+            "Shoemaker Crater — Floor Volatile Basin",
+            "Shoemaker", "Crater Floor (PSR)", 51.8, 3.9, -88.100, 44.90,
+            "51.8 km ancient impact basin with extensive hydrogen/water-ice signature detected by Lunar Prospector & LEND."
+        },
+        {
+            "Haworth Crater — Rim Saddle Pad",
+            "Haworth", "Rim Crest", 51.4, 3.7, -86.883, -18.88,
+            "Elevated rim crest overlooking Haworth's PSR floor with strong Earth visibility toward Malapert."
+        },
+        {
+            "Haworth Crater — Central Floor Cold Trap",
+            "Haworth", "Crater Floor (PSR)", 51.4, 3.7, -87.450, -4.20,
+            "Ultra-cold (<50 K) doubly-shadowed floor basin capable of trapping CO2, NH3, and H2O volatiles."
+        },
+        {
+            "de Gerlache Crater — Eastern Rim Massif",
+            "de Gerlache", "Rim Crest", 32.4, 3.6, -88.665, -68.18,
+            "Top-tier Artemis III candidate ridge crest offering 100% summer illumination and gentle regolith pad slopes."
+        },
+        {
+            "de Gerlache Crater — Interior Basin Floor",
+            "de Gerlache", "Crater Floor (PSR)", 32.4, 3.6, -88.400, -91.60,
+            "Deep permanent shadow floor (-2347 m) surrounded by +1800 m massifs; tests steep-angle Lidar Hazard Avoidance."
+        },
+        {
+            "Faustini Crater — Central Floor PSR",
+            "Faustini", "Crater Floor (PSR)", 42.5, 3.5, -87.220, 77.00,
+            "Eastern South Pole PSR basin (-3304 m) with flat central floor and radar-bright floor deposits."
+        },
+        {
+            "Cabeus Crater — LCROSS Impact Basin Floor",
+            "Cabeus", "Basin Floor", 98.0, 4.0, -84.980, -40.50,
+            "Historic LCROSS impact basin (-3553 m) where plume spectroscopy confirmed 5.6 wt% water ice and volatile hydrocarbons."
+        },
+        {
+            "Nobile Crater — Highland Rim Pad",
+            "Nobile", "Rim Crest", 73.0, 3.6, -85.232, 36.58,
+            "High-altitude (+6792 m) Nobile rim plateau adjacent to VIPER exploration region with high Earth elevation."
+        }
+    }};
+
+    std::vector<CraterTarget> out;
+    out.reserve(seeds.size());
+    for (const auto& s : seeds) {
+        const auto [x_km, y_km] = terrain::SouthPoleDEM::latlon_to_xy_km(s.lat_deg, s.lon_deg);
+        const double elev_m = dem.sample_elevation_m(x_km, y_km);
+        out.push_back(CraterTarget{
+            .name = s.name,
+            .crater_name = s.crater_name,
+            .zone_type = s.zone_type,
+            .crater_diameter_km = s.diam_km,
+            .crater_depth_km = s.depth_km,
+            .lat_deg = s.lat_deg,
+            .lon_deg = s.lon_deg,
+            .x_km = x_km,
+            .y_km = y_km,
+            .elev_m = elev_m,
+            .science_rationale = s.science
+        });
+    }
+    return out;
+}
+
+CraterLandingResult MissionAnalyzer::analyze_crater_landing(
+    const terrain::SouthPoleDEM& dem,
+    const CraterTarget& target,
+    const DescentConfig& config
+) {
+    CraterLandingResult res{};
+    res.target = target;
+    res.approach_azimuth_deg = std::fmod(config.approach_azimuth_deg + 360.0, 360.0);
+
+    const double pad_x = target.x_km;
+    const double pad_y = target.y_km;
+    const double pad_z_m = dem.sample_elevation_m(pad_x, pad_y);
+    res.target.elev_m = pad_z_m;
+
+    const double s_pdi = std::max(30.0, config.pdi_downrange_km);
+    const double s_gate = std::clamp(config.pitchover_downrange_km, 4.0, s_pdi * 0.45);
+    const double h_low_m = std::max(30.0, config.terminal_vertical_alt_m);
+    const double glide_rad = std::clamp(config.approach_glide_angle_deg, 5.0, 45.0) * astro::kDegToRad;
+    const double tan_glide = std::tan(glide_rad);
+
+    // Helper: Spacecraft elevation (m above 1737.4 km sphere) at downrange distance s_km for a given tan(glide)
+    auto spacecraft_elev_at_s = [&](double s_km, double tan_g) -> double {
+        if (s_km <= 0.15) {
+            const double u = std::clamp(s_km / 0.15, 0.0, 1.0);
+            return pad_z_m + u * h_low_m;
+        }
+        const double h_gate_m = h_low_m + (s_gate - 0.15) * 1000.0 * tan_g;
+        if (s_km <= s_gate) {
+            return pad_z_m + h_low_m + (s_km - 0.15) * 1000.0 * tan_g;
+        }
+        const double h_pdi_m = std::max(config.pdi_altitude_km * 1000.0, h_gate_m + 3500.0);
+        const double u = std::clamp((s_km - s_gate) / (s_pdi - s_gate), 0.0, 1.0);
+        // Smooth braking altitude curve from High-Gate up to PDI altitude
+        const double h_agl = h_gate_m + (h_pdi_m - h_gate_m) * (0.65 * u + 0.35 * u * u);
+        return pad_z_m + h_agl;
+    };
+
+    // 1. Scan all 72 azimuths (every 5 deg) to build the 360-deg Crater Rim Clearance Rose & find optimal azimuth
+    double best_az_deg = res.approach_azimuth_deg;
+    double best_min_clear_m = -1e9;
+
+    for (int k = 0; k < 72; ++k) {
+        const double az_deg = static_cast<double>(k * 5);
+        const double az_rad = az_deg * astro::kDegToRad;
+        const double ca = std::cos(az_rad);
+        const double sa = std::sin(az_rad);
+
+        double min_clear_m = 1e9;
+        for (double s_km = 0.5; s_km <= 45.0; s_km += 0.5) {
+            const double x = pad_x + s_km * ca;
+            const double y = pad_y + s_km * sa;
+            const double terr_m = dem.sample_elevation_m(x, y);
+            const double sc_m = spacecraft_elev_at_s(s_km, tan_glide);
+            min_clear_m = std::min(min_clear_m, sc_m - terr_m);
+        }
+        res.azimuth_clearance_profile_m[static_cast<std::size_t>(k)] = min_clear_m;
+        if (min_clear_m > best_min_clear_m) {
+            best_min_clear_m = min_clear_m;
+            best_az_deg = az_deg;
+        }
+    }
+    res.optimal_azimuth_deg = best_az_deg;
+    res.optimal_min_clearance_m = best_min_clear_m;
+
+    // 2. Simulate full 3-phase Powered Descent Trajectory along selected approach_azimuth_deg
+    const double az_rad = res.approach_azimuth_deg * astro::kDegToRad;
+    const double cos_az = std::cos(az_rad);
+    const double sin_az = std::sin(az_rad);
+
+    // Compute minimum required glide slope angle along the selected approach azimuth to clear all terrain within [0.5 km, s_gate]
+    double max_req_tan = std::tan(6.0 * astro::kDegToRad);
+    for (double s_km = 0.5; s_km <= s_gate; s_km += 0.25) {
+        const double x = pad_x + s_km * cos_az;
+        const double y = pad_y + s_km * sin_az;
+        const double terr_m = dem.sample_elevation_m(x, y);
+        const double needed_rise_m = (terr_m + config.min_safe_clearance_m) - (pad_z_m + h_low_m);
+        if (needed_rise_m > 0.0) {
+            const double req_tan = needed_rise_m / ((s_km - 0.15) * 1000.0);
+            max_req_tan = std::max(max_req_tan, req_tan);
+        }
+    }
+    res.min_required_glide_angle_deg = std::clamp(std::atan(max_req_tan) * astro::kRadToDeg, 6.0, 45.0);
+
+    constexpr double g_moon = 1.622; // m/s^2
+    constexpr double g0 = 9.80665;   // m/s^2
+    const double ve = std::max(200.0, config.isp_s) * g0;
+    const double max_prop_kg = std::max(100.0, config.wet_mass_kg - config.dry_mass_kg);
+
+    double cur_mass_kg = config.wet_mass_kg;
+    double cur_time_s = 0.0;
+    double total_dv_ms = 0.0;
+    double grav_loss_dv_ms = 0.0;
+
+    res.min_rim_clearance_m = 1e9;
+    res.min_clearance_downrange_km = 0.0;
+
+    // Discretize downrange distance from s_pdi down to 0
+    std::vector<double> s_grid;
+    s_grid.reserve(160);
+    for (double s = s_pdi; s > s_gate; s -= 2.0) s_grid.push_back(s);
+    for (double s = s_gate; s > 0.15; s -= 0.25) s_grid.push_back(s);
+    for (double s = 0.15; s >= 0.0; s -= 0.03) s_grid.push_back(std::max(0.0, s));
+    if (s_grid.back() > 1e-4) s_grid.push_back(0.0);
+
+    const double v_pdi = std::max(500.0, config.pdi_velocity_ms);
+    const double v_gate = 165.0; // Velocity at High-Gate (16 km downrange)
+    const double v_low = 12.0;   // Velocity at Low-Gate (150 m altitude)
+
+    auto speed_at_s = [&](double s_km) -> double {
+        if (s_km >= s_gate) {
+            const double u = std::clamp((s_km - s_gate) / (s_pdi - s_gate), 0.0, 1.0);
+            return std::sqrt(v_gate * v_gate + u * (v_pdi * v_pdi - v_gate * v_gate));
+        }
+        if (s_km >= 0.15) {
+            const double u = std::clamp((s_km - 0.15) / (s_gate - 0.15), 0.0, 1.0);
+            return v_low + (v_gate - v_low) * std::pow(u, 0.72);
+        }
+        const double u = std::clamp(s_km / 0.15, 0.0, 1.0);
+        return 1.2 + (v_low - 1.2) * u;
+    };
+
+    res.trajectory.reserve(s_grid.size() + 2);
+
+    for (std::size_t i = 0; i < s_grid.size(); ++i) {
+        const double s_km = s_grid[i];
+        const double x_km = pad_x + s_km * cos_az;
+        const double y_km = pad_y + s_km * sin_az;
+        const double terr_m = dem.sample_elevation_m(x_km, y_km);
+        const double sc_m = spacecraft_elev_at_s(s_km, tan_glide);
+        const double agl_m = sc_m - terr_m;
+
+        const double v_ms = speed_at_s(s_km);
+        const int phase = (s_km > s_gate) ? 1 : ((s_km > 0.15) ? 2 : 3);
+
+        double dt_s = 0.0;
+        double thrust_kn = 0.0;
+        double vert_spd_ms = 0.0;
+        double pitch_deg = 0.0;
+
+        if (i > 0) {
+            const double prev_s = s_grid[i - 1];
+            const double prev_sc_m = spacecraft_elev_at_s(prev_s, tan_glide);
+            const double prev_v = speed_at_s(prev_s);
+            const double ds_m = (prev_s - s_km) * 1000.0;
+            const double dz_m = sc_m - prev_sc_m; // negative during descent
+            const double path_len_m = std::hypot(ds_m, dz_m);
+            const double mean_v = std::max(1.5, 0.5 * (prev_v + v_ms));
+            dt_s = path_len_m / mean_v;
+
+            // Flight-path angle gamma (positive downward)
+            const double sin_gamma = std::clamp(-dz_m / std::max(0.1, path_len_m), 0.0, 1.0);
+            const double decel_kin = std::max(0.0, (prev_v - v_ms) / std::max(0.05, dt_s));
+            // Required specific thrust acceleration including lunar gravity vector & pitch cosine loss
+            const double pitch_factor = (phase == 1) ? 1.06 : ((phase == 2) ? (1.12 + 0.22 * sin_gamma) : 1.02);
+            const double req_accel = std::hypot(decel_kin, g_moon) * pitch_factor;
+
+            const double dv_step = req_accel * dt_s;
+            const double grav_step = g_moon * (0.45 + 0.55 * sin_gamma) * dt_s;
+
+            total_dv_ms += dv_step;
+            grav_loss_dv_ms += grav_step;
+            cur_time_s += dt_s;
+
+            // Rocket equation step: m_next = m_cur * exp(-dv / ve)
+            const double next_mass = std::max(config.dry_mass_kg * 0.85, cur_mass_kg * std::exp(-dv_step / ve));
+            thrust_kn = std::min(config.max_thrust_kn, (0.5 * (cur_mass_kg + next_mass) * req_accel) * 1e-3);
+            cur_mass_kg = next_mass;
+
+            vert_spd_ms = dz_m / std::max(0.05, dt_s);
+            pitch_deg = (phase == 1) ? 72.0 : ((phase == 2) ? (42.0 - 20.0 * (1.0 - s_km / s_gate)) : 2.0);
+        } else {
+            pitch_deg = 78.0;
+            thrust_kn = config.max_thrust_kn * 0.92;
+            vert_spd_ms = -18.0;
+        }
+
+        // Track minimum vertical clearance over crater walls (for downrange >= 0.4 km so final touchdown leg is excluded)
+        if (s_km >= 0.40 && s_km <= 50.0) {
+            if (agl_m < res.min_rim_clearance_m) {
+                res.min_rim_clearance_m = agl_m;
+                res.min_clearance_downrange_km = s_km;
+            }
+        }
+
+        const double prop_rem_kg = cur_mass_kg - config.dry_mass_kg;
+        const double prop_rem_pct = std::clamp(100.0 * prop_rem_kg / max_prop_kg, 0.0, 100.0);
+        const bool is_rim_hazard = (s_km >= 0.40 && agl_m < config.min_safe_clearance_m);
+
+        res.trajectory.push_back(DescentSample{
+            .time_sec = cur_time_s,
+            .downrange_km = s_km,
+            .x_km = x_km,
+            .y_km = y_km,
+            .spacecraft_elev_m = sc_m,
+            .terrain_elev_m = terr_m,
+            .agl_clearance_m = agl_m,
+            .velocity_ms = v_ms,
+            .vertical_speed_ms = vert_spd_ms,
+            .pitch_deg = pitch_deg,
+            .thrust_kn = thrust_kn,
+            .mass_kg = cur_mass_kg,
+            .propellant_remaining_pct = prop_rem_pct,
+            .phase = phase,
+            .rim_hazard = is_rim_hazard
+        });
+    }
+
+    // Add Terminal Hazard-Avoidance Hover & Divert burn at Low-Gate / Touchdown
+    if (config.hover_divert_seconds > 0.1) {
+        const double dt_hover = config.hover_divert_seconds;
+        const double dv_hover = (g_moon * 1.15) * dt_hover; // Hover + lateral divert maneuver
+        total_dv_ms += dv_hover;
+        grav_loss_dv_ms += g_moon * dt_hover;
+        cur_time_s += dt_hover;
+        cur_mass_kg = std::max(config.dry_mass_kg * 0.85, cur_mass_kg * std::exp(-dv_hover / ve));
+        const double prop_rem_pct = std::clamp(100.0 * (cur_mass_kg - config.dry_mass_kg) / max_prop_kg, 0.0, 100.0);
+
+        res.trajectory.push_back(DescentSample{
+            .time_sec = cur_time_s,
+            .downrange_km = 0.0,
+            .x_km = pad_x,
+            .y_km = pad_y,
+            .spacecraft_elev_m = pad_z_m,
+            .terrain_elev_m = pad_z_m,
+            .agl_clearance_m = 0.0,
+            .velocity_ms = 0.0,
+            .vertical_speed_ms = -0.5,
+            .pitch_deg = 0.0,
+            .thrust_kn = (cur_mass_kg * g_moon) * 1e-3,
+            .mass_kg = cur_mass_kg,
+            .propellant_remaining_pct = prop_rem_pct,
+            .phase = 3,
+            .rim_hazard = false
+        });
+    }
+
+    res.total_duration_sec = cur_time_s;
+    res.total_delta_v_ms = total_dv_ms;
+    res.gravity_loss_dv_ms = grav_loss_dv_ms;
+    res.propellant_used_kg = config.wet_mass_kg - cur_mass_kg;
+    res.propellant_margin_kg = cur_mass_kg - config.dry_mass_kg;
+    res.propellant_margin_pct = 100.0 * res.propellant_margin_kg / max_prop_kg;
+
+    // 3. Evaluate 3-Sigma Touchdown Dispersion Footprint on the Real LOLA DEM (9x9 grid inside dispersion_radius_m)
+    const double disp_km = std::max(0.05, config.dispersion_radius_m * 1e-3);
+    const auto [pad_nx, pad_ny, pad_nz] = dem.sample_normal(pad_x, pad_y);
+    res.pad_slope_deg = std::acos(std::clamp(static_cast<double>(pad_nz), 0.0, 1.0)) * astro::kRadToDeg;
+
+    double sum_slope = 0.0;
+    double max_slope = 0.0;
+    double sum_dz_sq = 0.0;
+    int total_pts = 0;
+    int safe_pts = 0;
+
+    for (int iy = -4; iy <= 4; ++iy) {
+        for (int ix = -4; ix <= 4; ++ix) {
+            if (ix * ix + iy * iy > 18) continue;
+            const double fx = pad_x + (static_cast<double>(ix) / 4.0) * disp_km;
+            const double fy = pad_y + (static_cast<double>(iy) / 4.0) * disp_km;
+            const double fz = dem.sample_elevation_m(fx, fy);
+            const auto [nx, ny, nz] = dem.sample_normal(fx, fy);
+            const double slp = std::acos(std::clamp(static_cast<double>(nz), 0.0, 1.0)) * astro::kRadToDeg;
+
+            sum_slope += slp;
+            max_slope = std::max(max_slope, slp);
+            const double dz = fz - pad_z_m;
+            sum_dz_sq += dz * dz;
+            ++total_pts;
+            if (slp <= config.max_safe_pad_slope_deg) {
+                ++safe_pts;
+            }
+        }
+    }
+
+    res.footprint_mean_slope_deg = sum_slope / std::max(1, total_pts);
+    res.footprint_max_slope_deg = max_slope;
+    res.footprint_roughness_m = std::sqrt(sum_dz_sq / std::max(1, total_pts));
+    res.safe_pad_area_pct = 100.0 * static_cast<double>(safe_pts) / std::max(1, total_pts);
+
+    // 4. Evaluate Illumination & Direct-to-Earth Comm at Touchdown
+    const astro::SelenographicCoord coord{target.lat_deg, target.lon_deg, pad_z_m};
+    const astro::EphemerisState eph = astro::EphemerisEngine::compute_state(config.touchdown_jd, coord);
+    const double sun_hz = dem.compute_horizon_at_azimuth(pad_x, pad_y, 2.5, eph.sun_horizon.azimuth_deg);
+    const double earth_hz = dem.compute_horizon_at_azimuth(pad_x, pad_y, 2.5, eph.earth_horizon.azimuth_deg);
+    const double sun_frac = astro::EphemerisEngine::compute_solar_disk_fraction(
+        eph.sun_horizon.elevation_deg, sun_hz, eph.sun_distance_au
+    );
+
+    res.touchdown_sunlit = (sun_frac >= 0.05);
+    res.touchdown_solar_el_deg = eph.sun_horizon.elevation_deg - sun_hz;
+    res.touchdown_dte_comm = ((eph.earth_horizon.elevation_deg - earth_hz) >= 0.20);
+    res.touchdown_earth_el_deg = eph.earth_horizon.elevation_deg - earth_hz;
+    res.nav_sensor_mode = res.touchdown_sunlit
+        ? "Optical TRN Camera + Hazard Avoidance Lidar (Sunlit Pad)"
+        : "Active 3D Flash Lidar HDA Only (Dark PSR Crater Floor)";
+
+    // 5. Safety Verdicts & Composite Landing Score
+    res.rim_collision = (res.min_rim_clearance_m <= 0.0);
+    res.rim_clearance_ok = (res.min_rim_clearance_m >= config.min_safe_clearance_m);
+    res.propellant_ok = (res.propellant_margin_pct >= 5.0);
+    res.pad_slope_ok = (res.pad_slope_deg <= config.max_safe_pad_slope_deg) && (res.safe_pad_area_pct >= 50.0);
+    res.landing_feasible = res.rim_clearance_ok && res.propellant_ok && res.pad_slope_ok;
+
+    const double clear_score = std::clamp(res.min_rim_clearance_m / 600.0, 0.0, 1.0) * 35.0;
+    const double slope_score = (res.safe_pad_area_pct / 100.0) * 30.0;
+    const double prop_score = std::clamp(res.propellant_margin_pct / 25.0, 0.0, 1.0) * 20.0;
+    const double env_score = (res.touchdown_sunlit ? 8.0 : 4.0) + (res.touchdown_dte_comm ? 7.0 : 2.0);
+    res.landing_safety_score = std::clamp(clear_score + slope_score + prop_score + env_score, 0.0, 100.0);
+
+    if (res.landing_feasible) {
+        res.verdict_summary = std::format(
+            "SAFE TOUCHDOWN FEASIBLE: Rim Clearance +{:.0f} m (at {:.1f} km), Pad Slope {:.1f}° ({:.0f}% safe area), Propellant Margin {:.1f}% ({:.0f} kg), ΔV {:.0f} m/s.",
+            res.min_rim_clearance_m, res.min_clearance_downrange_km,
+            res.pad_slope_deg, res.safe_pad_area_pct,
+            res.propellant_margin_pct, res.propellant_margin_kg, res.total_delta_v_ms
+        );
+    } else {
+        std::string reasons;
+        if (res.rim_collision) {
+            reasons += std::format("[CRATER WALL COLLISION: {:.0f} m at {:.1f} km downrange — increase glide angle >= {:.1f}° or use Az {:.0f}°] ",
+                                   res.min_rim_clearance_m, res.min_clearance_downrange_km, res.min_required_glide_angle_deg, res.optimal_azimuth_deg);
+        } else if (!res.rim_clearance_ok) {
+            reasons += std::format("[LOW RIM CLEARANCE: +{:.0f} m < {:.0f} m limit at {:.1f} km — need glide >= {:.1f}°] ",
+                                   res.min_rim_clearance_m, config.min_safe_clearance_m, res.min_clearance_downrange_km, res.min_required_glide_angle_deg);
+        }
+        if (!res.pad_slope_ok) {
+            reasons += std::format("[STEEP PAD HAZARD: Pad {:.1f}°, Safe Footprint Area {:.0f}%] ",
+                                   res.pad_slope_deg, res.safe_pad_area_pct);
+        }
+        if (!res.propellant_ok) {
+            reasons += std::format("[LOW PROPELLANT MARGIN: {:.1f}% ({:.0f} kg)]",
+                                   res.propellant_margin_pct, res.propellant_margin_kg);
+        }
+        res.verdict_summary = "LANDING HAZARD ALERT: " + reasons;
+    }
+
+    return res;
+}
+
+std::vector<CraterLandingResult> MissionAnalyzer::analyze_all_crater_landings(
+    const terrain::SouthPoleDEM& dem,
+    const DescentConfig& base_config
+) {
+    const auto targets = build_crater_targets(dem);
+    std::vector<CraterLandingResult> out;
+    out.reserve(targets.size());
+
+    for (const auto& t : targets) {
+        // First pass finds optimal approach azimuth and required glide angle for each crater
+        DescentConfig cfg = base_config;
+        auto probe = analyze_crater_landing(dem, t, cfg);
+        cfg.approach_azimuth_deg = probe.optimal_azimuth_deg;
+        // For deep crater floors, automatically use at least the minimum safe rim-clearing glide angle (up to 28 deg)
+        cfg.approach_glide_angle_deg = std::clamp(
+            std::max(base_config.approach_glide_angle_deg, probe.min_required_glide_angle_deg + 1.0),
+            10.0, 28.0
+        );
+        out.push_back(analyze_crater_landing(dem, t, cfg));
+    }
+    return out;
+}
+
+std::expected<void, std::string> MissionAnalyzer::export_crater_landing_csv(
+    const CraterLandingResult& landing,
+    std::string_view filepath
+) {
+    std::ofstream out{std::string(filepath)};
+    if (!out.is_open()) {
+        return std::unexpected(std::format("Could not open '{}' for writing", filepath));
+    }
+
+    out << "# Artemis Lunar South Pole Powered Descent & Crater Landing Trajectory\n";
+    out << std::format("# Target: {} ({}, {:.3f} deg S, {:.2f} deg E, {:.0f} m)\n",
+                       landing.target.name, landing.target.zone_type,
+                       std::abs(landing.target.lat_deg), landing.target.lon_deg, landing.target.elev_m);
+    out << std::format("# Approach Azimuth: {:.1f} deg | Total Delta-V: {:.1f} m/s | Min Rim Clearance: {:.1f} m | Verdict: {}\n",
+                       landing.approach_azimuth_deg, landing.total_delta_v_ms, landing.min_rim_clearance_m, landing.verdict_summary);
+    out << "time_sec,phase,downrange_km,x_km,y_km,spacecraft_elev_m,terrain_elev_m,agl_clearance_m,"
+           "velocity_ms,vertical_speed_ms,pitch_deg,thrust_kn,mass_kg,propellant_remaining_pct,rim_hazard\n";
+
+    for (const auto& s : landing.trajectory) {
+        out << std::format(
+            "{:.1f},{},{:.3f},{:.3f},{:.3f},{:.1f},{:.1f},{:.1f},"
+            "{:.2f},{:.2f},{:.1f},{:.2f},{:.1f},{:.2f},{}\n",
+            s.time_sec, s.phase, s.downrange_km, s.x_km, s.y_km,
+            s.spacecraft_elev_m, s.terrain_elev_m, s.agl_clearance_m,
+            s.velocity_ms, s.vertical_speed_ms, s.pitch_deg, s.thrust_kn,
+            s.mass_kg, s.propellant_remaining_pct, s.rim_hazard ? 1 : 0
+        );
+    }
+    return {};
+}
+
+std::expected<void, std::string> MissionAnalyzer::export_crater_comparison_csv(
+    const std::vector<CraterLandingResult>& results,
+    std::string_view filepath
+) {
+    std::ofstream out{std::string(filepath)};
+    if (!out.is_open()) {
+        return std::unexpected(std::format("Could not open '{}' for writing", filepath));
+    }
+
+    out << "crater_target,crater_name,zone_type,lat_deg,lon_deg,elev_m,optimal_azimuth_deg,"
+           "req_glide_angle_deg,min_rim_clearance_m,pad_slope_deg,safe_pad_area_pct,roughness_m,"
+           "delta_v_ms,propellant_used_kg,propellant_margin_pct,touchdown_sunlit,touchdown_dte_comm,"
+           "nav_sensor_mode,landing_feasible,safety_score\n";
+
+    for (const auto& r : results) {
+        out << std::format(
+            "\"{}\",\"{}\",\"{}\",{:.4f},{:.4f},{:.1f},{:.1f},"
+            "{:.1f},{:.1f},{:.2f},{:.1f},{:.1f},"
+            "{:.1f},{:.1f},{:.1f},{},{},"
+            "\"{}\",{},{:.1f}\n",
+            r.target.name, r.target.crater_name, r.target.zone_type,
+            r.target.lat_deg, r.target.lon_deg, r.target.elev_m, r.approach_azimuth_deg,
+            r.min_required_glide_angle_deg, r.min_rim_clearance_m,
+            r.pad_slope_deg, r.safe_pad_area_pct, r.footprint_roughness_m,
+            r.total_delta_v_ms, r.propellant_used_kg, r.propellant_margin_pct,
+            r.touchdown_sunlit ? 1 : 0, r.touchdown_dte_comm ? 1 : 0,
+            r.nav_sensor_mode, r.landing_feasible ? 1 : 0, r.landing_safety_score
+        );
+    }
+    return {};
+}
+
 } // namespace lunar::mission

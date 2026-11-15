@@ -179,8 +179,117 @@ struct TraverseAnalysisResult {
     std::vector<TraverseSample> samples;
 };
 
+struct CraterTarget {
+    std::string name;
+    std::string crater_name;
+    std::string zone_type;       // "Rim Crest", "Crater Floor (PSR)", "Basin Floor"
+    double crater_diameter_km = 21.0;
+    double crater_depth_km = 4.2;
+    double lat_deg = -89.5;
+    double lon_deg = 0.0;
+    double x_km = 0.0;
+    double y_km = 0.0;
+    double elev_m = 0.0;
+    std::string science_rationale;
+};
+
+struct DescentConfig {
+    double touchdown_jd = 2461391.5;          // Touchdown UTC epoch
+    double approach_azimuth_deg = 0.0;        // Approach ground-track azimuth [0..360) deg
+    double approach_glide_angle_deg = 18.0;   // Approach phase flight-path angle (deg) over crater rim
+    double pdi_downrange_km = 120.0;          // Powered Descent Initiation (PDI) downrange distance (km)
+    double pdi_altitude_km = 15.0;            // PDI altitude above touchdown datum (km)
+    double pdi_velocity_ms = 1692.0;          // Orbital horizontal velocity at PDI (m/s)
+    double pitchover_downrange_km = 28.0;     // High-Gate approach transition distance (km) over crater rims
+    double terminal_vertical_alt_m = 150.0;   // Low-Gate vertical descent initiation height (m)
+    double hover_divert_seconds = 25.0;       // Terminal hazard-avoidance hover & divert margin (s)
+    double wet_mass_kg = 15000.0;             // Lander initial mass at PDI (kg)
+    double dry_mass_kg = 6200.0;              // Lander dry structural + payload mass (kg)
+    double isp_s = 345.0;                     // Descent engine specific impulse (s)
+    double max_thrust_kn = 65.0;              // Maximum descent engine thrust (kN)
+    double dispersion_radius_m = 250.0;       // 3-sigma touchdown dispersion ellipse radius (m)
+    double min_safe_clearance_m = 150.0;      // Minimum vertical clearance above crater rim walls (m)
+    double max_safe_pad_slope_deg = 10.0;     // Maximum safe touchdown pad slope for lander legs (deg)
+};
+
+struct DescentSample {
+    double time_sec = 0.0;
+    double downrange_km = 0.0;
+    double x_km = 0.0;
+    double y_km = 0.0;
+    double spacecraft_elev_m = 0.0;
+    double terrain_elev_m = 0.0;
+    double agl_clearance_m = 0.0;
+    double velocity_ms = 0.0;
+    double vertical_speed_ms = 0.0;
+    double pitch_deg = 0.0;
+    double thrust_kn = 0.0;
+    double mass_kg = 0.0;
+    double propellant_remaining_pct = 100.0;
+    int phase = 1; // 1 = Braking, 2 = Approach / Rim Gate, 3 = Terminal Vertical & Hover
+    bool rim_hazard = false;
+};
+
+struct CraterLandingResult {
+    CraterTarget target{};
+    double approach_azimuth_deg = 0.0;
+    double optimal_azimuth_deg = 0.0;
+    double optimal_min_clearance_m = 0.0;
+    double min_required_glide_angle_deg = 6.0;
+
+    double total_duration_sec = 0.0;
+    double total_delta_v_ms = 0.0;
+    double gravity_loss_dv_ms = 0.0;
+    double propellant_used_kg = 0.0;
+    double propellant_margin_kg = 0.0;
+    double propellant_margin_pct = 0.0;
+
+    double min_rim_clearance_m = 0.0;
+    double min_clearance_downrange_km = 0.0;
+
+    double pad_slope_deg = 0.0;
+    double footprint_mean_slope_deg = 0.0;
+    double footprint_max_slope_deg = 0.0;
+    double footprint_roughness_m = 0.0;
+    double safe_pad_area_pct = 0.0;
+
+    bool touchdown_sunlit = false;
+    double touchdown_solar_el_deg = 0.0;
+    bool touchdown_dte_comm = false;
+    double touchdown_earth_el_deg = 0.0;
+    std::string nav_sensor_mode;
+
+    bool rim_collision = false;
+    bool rim_clearance_ok = true;
+    bool propellant_ok = true;
+    bool pad_slope_ok = true;
+    bool landing_feasible = true;
+    double landing_safety_score = 0.0;
+    std::string verdict_summary;
+
+    std::array<double, 72> azimuth_clearance_profile_m{}; // Every 5 deg [0..355]
+    std::vector<DescentSample> trajectory;
+};
+
 class MissionAnalyzer {
 public:
+    // Curated catalog of 10 Lunar South Pole Crater Rim & Floor Landing Targets
+    [[nodiscard]] static std::vector<CraterTarget> build_crater_targets(
+        const terrain::SouthPoleDEM& dem
+    );
+
+    // Simulate 3-phase Powered Descent & Touchdown into/onto a specific Crater Target
+    [[nodiscard]] static CraterLandingResult analyze_crater_landing(
+        const terrain::SouthPoleDEM& dem,
+        const CraterTarget& target,
+        const DescentConfig& config
+    );
+
+    // Evaluate all 10 Crater Landing Targets across the South Pole (using each crater's optimal approach corridor)
+    [[nodiscard]] static std::vector<CraterLandingResult> analyze_all_crater_landings(
+        const terrain::SouthPoleDEM& dem,
+        const DescentConfig& base_config
+    );
     // Evaluate a single landing site over the mission configuration window
     [[nodiscard]] static SiteMissionSummary analyze_site(
         const terrain::LandingSite& site,
@@ -229,6 +338,16 @@ public:
     [[nodiscard]] static std::expected<void, std::string> export_traverse_csv(
         const TraverseAnalysisResult& traverse,
         const std::vector<TraverseWaypoint>& waypoints,
+        std::string_view filepath
+    );
+
+    [[nodiscard]] static std::expected<void, std::string> export_crater_landing_csv(
+        const CraterLandingResult& landing,
+        std::string_view filepath
+    );
+
+    [[nodiscard]] static std::expected<void, std::string> export_crater_comparison_csv(
+        const std::vector<CraterLandingResult>& results,
         std::string_view filepath
     );
 };

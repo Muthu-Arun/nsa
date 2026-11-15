@@ -108,13 +108,42 @@ int run_cli_report(int argc, char** argv) {
                  trav.combined_comm_pct, trav.dte_comm_pct, trav.lander_relay_pct);
     std::println("  Verdict: {}", trav.verdict_summary);
 
+    // 10-Crater Powered Descent & Touchdown Simulation across South Pole Craters
+    lunar::mission::DescentConfig dcfg{};
+    dcfg.touchdown_jd = cfg.start_jd;
+    const auto crater_results = lunar::mission::MissionAnalyzer::analyze_all_crater_landings(dem, dcfg);
+
+    std::println("\n================================================================================================================");
+    std::println("  MULTI-CRATER POWERED DESCENT & TOUCHDOWN SIMULATION (10 SOUTH POLE CRATER RIMS & PSR FLOORS)");
+    std::println("================================================================================================================");
+    std::println("{:<41} | {:>7} | {:>5} | {:>6} | {:>8} | {:>6} | {:>6} | {:>7} | {:>6}",
+                 "Crater Landing Target", "Elev(m)", "OptAz", "ReqGld", "RimClear", "Slope", "Safe%", "DeltaV", "Score");
+    std::println("----------------------------------------------------------------------------------------------------------------");
+    for (const auto& cr : crater_results) {
+        std::println("{:<41} | {:>7.0f} | {:>4.0f}° | {:>5.1f}° | {:>+7.0f}m | {:>5.1f}° | {:>5.0f}% | {:>5.0f}m/s | {:>5.1f}",
+                     cr.target.name.substr(0, 41),
+                     cr.target.elev_m,
+                     cr.approach_azimuth_deg,
+                     cr.min_required_glide_angle_deg,
+                     cr.min_rim_clearance_m,
+                     cr.pad_slope_deg,
+                     cr.safe_pad_area_pct,
+                     cr.total_delta_v_ms,
+                     cr.landing_safety_score);
+    }
+    std::println("================================================================================================================");
+
     if (do_export) {
         (void)lunar::mission::MissionAnalyzer::export_comparison_csv(summaries, cfg, "mission_comparison.csv");
         (void)lunar::mission::MissionAnalyzer::export_site_timeline_csv(summaries.front(), "active_site_timeline.csv");
         (void)lunar::mission::MissionAnalyzer::export_mission_report_markdown(summaries, cfg, "mission_trade_study_report.md");
         (void)lunar::terrain::SouthPoleDEM::save_horizon_csv(dem.sites().front(), "connecting_ridge_horizon.csv");
         (void)lunar::mission::MissionAnalyzer::export_traverse_csv(trav, wps, "eva_rover_traverse.csv");
-        std::println("\n[Export Complete] Generated mission_comparison.csv, active_site_timeline.csv, mission_trade_study_report.md, connecting_ridge_horizon.csv, eva_rover_traverse.csv");
+        if (!crater_results.empty()) {
+            (void)lunar::mission::MissionAnalyzer::export_crater_landing_csv(crater_results.front(), "active_crater_descent_profile.csv");
+            (void)lunar::mission::MissionAnalyzer::export_crater_comparison_csv(crater_results, "crater_landing_comparison.csv");
+        }
+        std::println("\n[Export Complete] Generated mission_comparison.csv, active_site_timeline.csv, mission_trade_study_report.md, connecting_ridge_horizon.csv, eva_rover_traverse.csv, crater_landing_comparison.csv, active_crater_descent_profile.csv");
     }
 
     return 0;

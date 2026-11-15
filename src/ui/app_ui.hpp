@@ -44,6 +44,14 @@ private:
     mission::TraverseAnalysisResult traverse_result_{};
     bool show_traverse_on_3d_ = true;
 
+    // Multi-Crater Powered Descent & Touchdown Simulator state
+    std::vector<mission::CraterTarget> crater_targets_;
+    int selected_crater_idx_ = 0;
+    mission::DescentConfig descent_cfg_{};
+    mission::CraterLandingResult crater_landing_result_{};
+    std::vector<mission::CraterLandingResult> all_crater_results_;
+    bool show_descent_on_3d_ = true;
+
     render::TerrainRenderer renderer_;
     render::Camera3D camera_{};
     render::TerrainColorMode color_mode_ = render::TerrainColorMode::HypsometricLOLA;
@@ -76,6 +84,8 @@ private:
     void recompute_annual_sweep();
     void recompute_traverse();
     void load_preset_traverse(int preset_id);
+    void recompute_crater_landing();
+    void recompute_all_crater_landings();
     void apply_aerospace_theme();
 
     void draw_top_control_bar();
