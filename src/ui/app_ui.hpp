@@ -26,12 +26,23 @@ public:
     [[nodiscard]] const terrain::SouthPoleDEM& dem() const noexcept { return dem_; }
     [[nodiscard]] const std::vector<mission::SiteMissionSummary>& summaries() const noexcept { return summaries_; }
     [[nodiscard]] const mission::MissionConfig& config() const noexcept { return config_; }
+    [[nodiscard]] const mission::TraverseAnalysisResult& traverse_result() const noexcept { return traverse_result_; }
+    [[nodiscard]] const std::vector<mission::TraverseWaypoint>& traverse_waypoints() const noexcept { return traverse_waypoints_; }
+
+    // Export high-res PNG screenshots of all 4 3D LOLA terrain shader layers + optional window capture
+    bool export_deck_screenshots(int window_w = 0, int window_h = 0);
 
 private:
     terrain::SouthPoleDEM dem_;
     mission::MissionConfig config_{};
     std::vector<mission::SiteMissionSummary> summaries_;
     std::vector<mission::DateWindowCandidate> annual_sweep_;
+
+    // EVA / Rover Traverse Path Planner state
+    mission::TraverseConfig traverse_cfg_{};
+    std::vector<mission::TraverseWaypoint> traverse_waypoints_;
+    mission::TraverseAnalysisResult traverse_result_{};
+    bool show_traverse_on_3d_ = true;
 
     render::TerrainRenderer renderer_;
     render::Camera3D camera_{};
@@ -63,6 +74,8 @@ private:
 
     void recompute_all();
     void recompute_annual_sweep();
+    void recompute_traverse();
+    void load_preset_traverse(int preset_id);
     void apply_aerospace_theme();
 
     void draw_top_control_bar();

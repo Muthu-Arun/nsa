@@ -80,6 +80,24 @@ public:
         double observer_height_m = 2.5
     ) const noexcept;
 
+    // Fast single-azimuth horizon raycast at Polar Stereographic (x_km, y_km)
+    [[nodiscard]] double compute_horizon_at_azimuth(
+        double site_x_km,
+        double site_y_km,
+        double observer_height_m,
+        double az_deg
+    ) const noexcept;
+
+    // Check line-of-sight between two surface points (e.g., Base Lander Relay to EVA Rover)
+    [[nodiscard]] bool has_surface_line_of_sight(
+        double x0_km,
+        double y0_km,
+        double mast0_m,
+        double x1_km,
+        double y1_km,
+        double mast1_m
+    ) const noexcept;
+
     // Access curated Artemis III & South Pole sites (with precomputed raycasted horizon masks)
     [[nodiscard]] const std::vector<LandingSite>& sites() const noexcept { return sites_; }
     [[nodiscard]] std::vector<LandingSite>& sites_mutable() noexcept { return sites_; }

@@ -80,12 +80,41 @@ int run_cli_report(int argc, char** argv) {
                      w.label, w.start_utc.to_iso_string(), w.sunlight_pct, w.dte_comm_pct, w.joint_ops_pct, w.max_darkness_hours);
     }
 
+    // Also evaluate the default Connecting Ridge -> Shackleton PSR Rim EVA Rover Traverse
+    lunar::mission::TraverseConfig tcfg{};
+    tcfg.start_jd = cfg.start_jd;
+    auto make_wp = [&](std::string label, double lat, double lon, double stop_hrs) {
+        auto [x_km, y_km] = lunar::terrain::SouthPoleDEM::latlon_to_xy_km(lat, lon);
+        return lunar::mission::TraverseWaypoint{
+            .label = std::move(label),
+            .x_km = x_km,
+            .y_km = y_km,
+            .lat_deg = lat,
+            .lon_deg = lon,
+            .elev_m = dem.sample_elevation_m(x_km, y_km),
+            .science_stop_hours = stop_hrs
+        };
+    };
+    const std::vector<lunar::mission::TraverseWaypoint> wps = {
+        make_wp("WP1: Connecting Ridge Lander Base", -89.444, -137.56, 0.0),
+        make_wp("WP2: North Ridge Crest Station",    -89.480, -138.20, 0.75),
+        make_wp("WP3: Shackleton Saddle Overlook",   -89.510, -138.85, 1.50),
+        make_wp("WP4: Return to Lander Base",        -89.444, -137.56, 0.0)
+    };
+    const auto trav = lunar::mission::MissionAnalyzer::analyze_traverse(dem, wps, tcfg);
+    std::println("\nEVA / Rover Traverse Analysis (Connecting Ridge -> Shackleton PSR Rim -> Return):");
+    std::println("  Total Distance: {:.2f} km | Sortie Duration: {:.2f} hrs | Sunlit: {:.1f}% | Comm: {:.1f}% (DTE {:.0f}% / Relay {:.0f}%)",
+                 trav.total_distance_km, trav.total_duration_hours, trav.sunlit_pct,
+                 trav.combined_comm_pct, trav.dte_comm_pct, trav.lander_relay_pct);
+    std::println("  Verdict: {}", trav.verdict_summary);
+
     if (do_export) {
         (void)lunar::mission::MissionAnalyzer::export_comparison_csv(summaries, cfg, "mission_comparison.csv");
         (void)lunar::mission::MissionAnalyzer::export_site_timeline_csv(summaries.front(), "active_site_timeline.csv");
         (void)lunar::mission::MissionAnalyzer::export_mission_report_markdown(summaries, cfg, "mission_trade_study_report.md");
         (void)lunar::terrain::SouthPoleDEM::save_horizon_csv(dem.sites().front(), "connecting_ridge_horizon.csv");
-        std::println("\n[Export Complete] Generated mission_comparison.csv, active_site_timeline.csv, mission_trade_study_report.md, connecting_ridge_horizon.csv");
+        (void)lunar::mission::MissionAnalyzer::export_traverse_csv(trav, wps, "eva_rover_traverse.csv");
+        std::println("\n[Export Complete] Generated mission_comparison.csv, active_site_timeline.csv, mission_trade_study_report.md, connecting_ridge_horizon.csv, eva_rover_traverse.csv");
     }
 
     return 0;
@@ -94,22 +123,35 @@ int run_cli_report(int argc, char** argv) {
 } // namespace
 
 int main(int argc, char** argv) {
+    bool auto_capture_screenshots = false;
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
         if (arg == "--report" || arg == "--cli" || arg == "--verify") {
             return run_cli_report(argc, argv);
         }
+        if (arg == "--capture-screenshots") {
+            auto_capture_screenshots = true;
+        }
         if (arg == "--help" || arg == "-h") {
-            std::println("Usage: lunar_planner [--report] [--export] [--start \"YYYY-MM-DD HH:MM\"] [--days N]");
-            std::println("  (No arguments): Launch interactive OpenGL 3.3 + Dear ImGui/ImPlot Desktop Mission Planner GUI.");
-            std::println("  --report      : Run headless C++23 astrodynamics & horizon trade-study in terminal.");
-            std::println("  --export      : Export CSV & Markdown trade-study reports alongside --report.");
+            std::println("Usage: lunar_planner [--report] [--export] [--capture-screenshots] [--start \"YYYY-MM-DD HH:MM\"] [--days N]");
+            std::println("  (No arguments)        : Launch interactive OpenGL 3.3 + Dear ImGui/ImPlot Desktop Mission Planner GUI.");
+            std::println("  --report              : Run headless C++23 astrodynamics, horizon & rover traverse trade-study in terminal.");
+            std::println("  --export              : Export CSV & Markdown trade-study reports alongside --report.");
+            std::println("  --capture-screenshots : Render and save high-res PNG screenshots into ./screenshots/ and exit.");
             return 0;
         }
     }
 
     glfwSetErrorCallback(glfw_error_callback);
     if (!glfwInit()) {
+        if (auto_capture_screenshots) {
+            std::println("[Headless PNG Capture] No X11 display detected; running CPU LOLA raycaster to generate ./screenshots/*.png...");
+            lunar::terrain::SouthPoleDEM dem;
+            const double jd = lunar::astro::UtcDateTime{2026, 12, 15, 0, 0, 0.0}.to_julian_date();
+            const bool ok = lunar::render::TerrainRenderer::export_headless_deck_pngs(dem, jd);
+            std::println("[Screenshot Export Complete] Saved 5 high-resolution PNGs to ./screenshots/ (status: {})", ok ? "OK" : "PARTIAL");
+            return ok ? 0 : 1;
+        }
         std::println(stderr, "Failed to initialize GLFW. Run with '--report' for headless CLI mode.");
         return 1;
     }
@@ -159,6 +201,7 @@ int main(int argc, char** argv) {
     lunar::ui::AppUI app_ui{};
     app_ui.initialize();
 
+    int frame_counter = 0;
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
 
@@ -176,7 +219,15 @@ int main(int argc, char** argv) {
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
+        if (auto_capture_screenshots && frame_counter == 3) {
+            app_ui.export_deck_screenshots(display_w, display_h);
+            std::println("[Screenshots Captured] Saved PNG assets to ./screenshots/");
+            glfwSwapBuffers(window);
+            break;
+        }
+
         glfwSwapBuffers(window);
+        ++frame_counter;
     }
 
     app_ui.shutdown();

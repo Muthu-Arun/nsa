@@ -467,11 +467,6 @@ HorizonMask SouthPoleDEM::compute_horizon_mask(
     const double obs_alt_km = (site_ground_m + observer_height_m) * 1e-3;
     const double r0_km = astro::kLunarRadiusKm + obs_alt_km;
 
-    // Raymarch along each azimuth bin in the South Pole Grid frame:
-    // Azimuth = 0 deg -> +x_km direction (0 deg Earthward meridian)
-    // Azimuth = 90 deg -> +y_km direction (+90E meridian)
-    // Because LDEM_75S_240M.IMG covers [-457 km, +457 km] at 240 m/pixel,
-    // we march from 0.24 km out to 220 km!
     for (int i = 0; i < kHorizonBins; ++i) {
         const double az_deg = static_cast<double>(i) * kHorizonStepDeg;
         const double az_rad = az_deg * astro::kDegToRad;
@@ -488,7 +483,6 @@ HorizonMask SouthPoleDEM::compute_horizon_mask(
             const double target_elev_km = sample_elevation_m(tx_km, ty_km) * 1e-3;
             const double r1_km = astro::kLunarRadiusKm + target_elev_km;
 
-            // Exact spherical law of cosines for elevation angle above local horizontal plane
             const double psi_rad = d_km / astro::kLunarRadiusKm;
             const double cos_psi = std::cos(psi_rad);
             const double sin_psi = std::sin(psi_rad);
@@ -502,7 +496,6 @@ HorizonMask SouthPoleDEM::compute_horizon_mask(
                 best_dist_km = d_km;
             }
 
-            // 240 m step in near-field (< 15 km), 480 m in mid-field (< 60 km), 960 m in far-field
             d_km += (d_km < 15.0) ? 0.24 : ((d_km < 60.0) ? 0.48 : 0.96);
         }
 
@@ -514,6 +507,72 @@ HorizonMask SouthPoleDEM::compute_horizon_mask(
     }
 
     return mask;
+}
+
+double SouthPoleDEM::compute_horizon_at_azimuth(
+    double site_x_km,
+    double site_y_km,
+    double observer_height_m,
+    double az_deg
+) const noexcept {
+    const double site_ground_m = sample_elevation_m(site_x_km, site_y_km);
+    const double r0_km = astro::kLunarRadiusKm + (site_ground_m + observer_height_m) * 1e-3;
+
+    const double az_rad = az_deg * astro::kDegToRad;
+    const double dir_x = std::cos(az_rad);
+    const double dir_y = std::sin(az_rad);
+
+    double max_el_deg = -2.5;
+    double d_km = 0.24;
+    while (d_km <= 200.0) {
+        const double tx_km = site_x_km + d_km * dir_x;
+        const double ty_km = site_y_km + d_km * dir_y;
+        const double r1_km = astro::kLunarRadiusKm + sample_elevation_m(tx_km, ty_km) * 1e-3;
+
+        const double psi_rad = d_km / astro::kLunarRadiusKm;
+        const double dz_local = r1_km * std::cos(psi_rad) - r0_km;
+        const double dh_local = r1_km * std::sin(psi_rad);
+        const double el_deg = std::atan2(dz_local, dh_local) * astro::kRadToDeg;
+
+        if (el_deg > max_el_deg) {
+            max_el_deg = el_deg;
+        }
+        d_km += (d_km < 15.0) ? 0.24 : ((d_km < 60.0) ? 0.60 : 1.20);
+    }
+    return max_el_deg;
+}
+
+bool SouthPoleDEM::has_surface_line_of_sight(
+    double x0_km,
+    double y0_km,
+    double mast0_m,
+    double x1_km,
+    double y1_km,
+    double mast1_m
+) const noexcept {
+    const double total_d_km = std::hypot(x1_km - x0_km, y1_km - y0_km);
+    if (total_d_km < 0.25) return true;
+
+    const double z0_km = (sample_elevation_m(x0_km, y0_km) + mast0_m) * 1e-3;
+    const double z1_km = (sample_elevation_m(x1_km, y1_km) + mast1_m) * 1e-3;
+
+    const int steps = std::clamp(static_cast<int>(total_d_km / 0.20), 4, 250);
+    for (int i = 1; i < steps; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(steps);
+        const double sx = x0_km + t * (x1_km - x0_km);
+        const double sy = y0_km + t * (y1_km - y0_km);
+        const double d_from_0 = t * total_d_km;
+        const double d_from_1 = (1.0 - t) * total_d_km;
+
+        // Chord drop due to lunar curvature at intermediate point: d0 * d1 / (2 * R_moon)
+        const double curvature_bulge_km = (d_from_0 * d_from_1) / (2.0 * astro::kLunarRadiusKm);
+        const double ray_z_km = z0_km * (1.0 - t) + z1_km * t - curvature_bulge_km;
+        const double terrain_z_km = sample_elevation_m(sx, sy) * 1e-3;
+        if (terrain_z_km > ray_z_km + 0.0005) {
+            return false;
+        }
+    }
+    return true;
 }
 
 LandingSite SouthPoleDEM::create_site_at_latlon(

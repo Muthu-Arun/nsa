@@ -5,7 +5,10 @@
 
 #include <array>
 #include <cstdint>
+#include <expected>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace lunar::render {
@@ -79,6 +82,20 @@ public:
         const terrain::SouthPoleDEM& dem,
         const Camera3D& cam
     ) const noexcept;
+
+    // Export current 3D FBO texture or full OpenGL window framebuffer to a standard .png file
+    [[nodiscard]] std::expected<void, std::string> save_fbo_png(std::string_view filepath) const;
+    [[nodiscard]] static std::expected<void, std::string> save_window_png(
+        int width,
+        int height,
+        std::string_view filepath
+    );
+
+    // Headless CPU raycaster & chart exporter for generating high-res LOLA South Pole PNGs without X11
+    [[nodiscard]] static bool export_headless_deck_pngs(
+        const terrain::SouthPoleDEM& dem,
+        double jd
+    );
 
 private:
     bool initialized_ = false;

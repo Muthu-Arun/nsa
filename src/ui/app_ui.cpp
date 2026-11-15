@@ -31,8 +31,12 @@ AppUI::AppUI() {
     config_.duration_days = 29.53;
     config_.time_step_hours = 2.0;
 
+    traverse_cfg_.start_jd = config_.start_jd;
+    load_preset_traverse(0);
+
     recompute_all();
     recompute_annual_sweep();
+    recompute_traverse();
 }
 
 bool AppUI::initialize() {
@@ -118,6 +122,103 @@ void AppUI::recompute_annual_sweep() {
     if (dem_.sites().empty()) return;
     const int idx = std::clamp(selected_site_idx_, 0, static_cast<int>(dem_.sites().size()) - 1);
     annual_sweep_ = mission::MissionAnalyzer::sweep_annual_windows(dem_.sites()[idx], config_, 12);
+}
+
+void AppUI::load_preset_traverse(int preset_id) {
+    traverse_waypoints_.clear();
+    auto add_wp = [this](std::string label, double lat_deg, double lon_deg, double stop_hrs) {
+        auto [x_km, y_km] = terrain::SouthPoleDEM::latlon_to_xy_km(lat_deg, lon_deg);
+        const double elev_m = dem_.sample_elevation_m(x_km, y_km);
+        traverse_waypoints_.push_back(mission::TraverseWaypoint{
+            .label = std::move(label),
+            .x_km = x_km,
+            .y_km = y_km,
+            .lat_deg = lat_deg,
+            .lon_deg = lon_deg,
+            .elev_m = elev_m,
+            .science_stop_hours = stop_hrs
+        });
+    };
+
+    if (preset_id == 0) {
+        // Preset 0 (Safe Ridge-Crest Sortie): Connecting Ridge Base -> North Ridge Crest -> Shackleton Saddle -> Return
+        add_wp("WP1: Connecting Ridge Lander Base", -89.444, -137.56, 0.0);
+        add_wp("WP2: North Ridge Crest Station",    -89.480, -138.20, 0.75);
+        add_wp("WP3: Shackleton Saddle Overlook",   -89.510, -138.85, 1.50);
+        add_wp("WP4: Return to Lander Base",        -89.444, -137.56, 0.0);
+    } else {
+        // Preset 1 (Steep PSR Interior Hazard Sortie): Shackleton Rim -> Steep Inner Crater Wall PSR -> Return
+        add_wp("WP1: Shackleton Rim Base",          -89.779, -156.56, 0.0);
+        add_wp("WP2: Inner Crater Rim Lip",         -89.730,  140.00, 1.0);
+        add_wp("WP3: Deep PSR Floor Ice Station",   -89.629,  118.94, 3.0);
+        add_wp("WP4: Return to Shackleton Rim",     -89.779, -156.56, 0.0);
+    }
+}
+
+void AppUI::recompute_traverse() {
+    traverse_cfg_.start_jd = config_.start_jd;
+    if (!summaries_.empty() && !summaries_[selected_site_idx_].timeline.empty()) {
+        const int s_idx = std::clamp(
+            current_step_idx_, 0, static_cast<int>(summaries_[selected_site_idx_].timeline.size()) - 1
+        );
+        traverse_cfg_.start_jd = summaries_[selected_site_idx_].timeline[s_idx].julian_date;
+    }
+    traverse_result_ = mission::MissionAnalyzer::analyze_traverse(dem_, traverse_waypoints_, traverse_cfg_);
+}
+
+bool AppUI::export_deck_screenshots(int window_w, int window_h) {
+    double cur_jd = config_.start_jd;
+    if (!summaries_.empty() && !summaries_[selected_site_idx_].timeline.empty()) {
+        const int s_idx = std::clamp(
+            current_step_idx_, 0, static_cast<int>(summaries_[selected_site_idx_].timeline.size()) - 1
+        );
+        cur_jd = summaries_[selected_site_idx_].timeline[s_idx].julian_date;
+    }
+
+    const astro::SelenographicCoord pole_coord{-90.0, 0.0, 0.0};
+    const astro::EphemerisState pole_eph = astro::EphemerisEngine::compute_state(cur_jd, pole_coord);
+
+    const auto& active_site = dem_.sites()[selected_site_idx_];
+    const auto [act_x, act_y] = terrain::SouthPoleDEM::latlon_to_xy_km(
+        active_site.coord.lat_deg, active_site.coord.lon_deg
+    );
+    const float act_z = static_cast<float>(active_site.coord.alt_m * 1e-3);
+
+    struct LayerExport {
+        render::TerrainColorMode mode;
+        const char* filename;
+    };
+    const std::array<LayerExport, 4> layers = {{
+        {render::TerrainColorMode::RealisticRegolith, "screenshots/01_3d_lola_regolith_shadows.png"},
+        {render::TerrainColorMode::HypsometricLOLA,   "screenshots/02_3d_lola_hypsometric_elevation.png"},
+        {render::TerrainColorMode::IlluminationMask,  "screenshots/03_3d_lola_illumination_vs_psr.png"},
+        {render::TerrainColorMode::SlopeHazardMap,    "screenshots/04_3d_lola_slope_hazard_map.png"}
+    }};
+
+    bool all_ok = true;
+    for (const auto& layer : layers) {
+        renderer_.render_to_fbo(
+            1280, 800,
+            camera_, layer.mode, true, show_grid_,
+            pole_eph.sun_horizon, pole_eph.earth_horizon,
+            static_cast<float>(act_x), static_cast<float>(act_y), act_z
+        );
+        auto res = renderer_.save_fbo_png(layer.filename);
+        if (!res.has_value()) all_ok = false;
+    }
+
+    if (window_w > 0 && window_h > 0) {
+        auto wres = render::TerrainRenderer::save_window_png(
+            window_w, window_h, "screenshots/00_full_mission_control_dashboard.png"
+        );
+        if (!wres.has_value()) all_ok = false;
+    }
+
+    status_banner_msg_ = all_ok
+        ? "Saved high-res Prelims Deck PNGs to ./screenshots/ (01..04 3D LOLA layers + dashboard)!"
+        : "Warning: One or more PNG screenshots could not be written.";
+    status_is_error_ = !all_ok;
+    return all_ok;
 }
 
 void AppUI::render_frame() {
@@ -807,16 +908,23 @@ void AppUI::draw_3d_terrain_panel() {
     ImGui::SameLine();
     ImGui::Checkbox("Labels", &show_feature_labels_);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::Checkbox("EVA Route", &show_traverse_on_3d_);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(85.0f);
     ImGui::SliderFloat("Exag", &camera_.vertical_exaggeration, 1.0f, 6.0f, "%.1fx");
     ImGui::SameLine();
     if (ImGui::SmallButton("Reset Cam")) {
         camera_ = render::Camera3D{};
     }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Capture PNGs")) {
+        ImGuiViewport* vp = ImGui::GetMainViewport();
+        export_deck_screenshots(static_cast<int>(vp->Size.x), static_cast<int>(vp->Size.y));
+    }
 
     ImGui::TextColored(
         color_muted(),
-        "Controls: Left-Drag Orbit | Right-Drag Pan | Scroll Zoom | Double-Click Terrain to Raycast New Site!"
+        "Left-Drag Orbit | Right-Drag Pan | Double-Click: New Site | Shift+Click: Add EVA Rover Waypoint!"
     );
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -871,6 +979,34 @@ void AppUI::draw_3d_terrain_panel() {
         }
         if (std::abs(io.MouseWheel) > 0.01f) {
             camera_.distance_km = std::clamp(camera_.distance_km * (1.0f - io.MouseWheel * 0.10f), 25.0f, 520.0f);
+        }
+
+        // Shift + Left-Click on 3D surface to append an EVA / Rover Traverse Waypoint!
+        if (io.KeyShift && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            const float local_mx = io.MousePos.x - img_pos.x;
+            const float local_my = io.MousePos.y - img_pos.y;
+            auto picked = renderer_.pick_surface_xy_km(local_mx, local_my, vp_w, vp_h, dem_, camera_);
+            if (picked.has_value()) {
+                auto [px_km, py_km] = *picked;
+                auto [plat, plon] = terrain::SouthPoleDEM::xy_km_to_latlon(px_km, py_km);
+                const double pelev = dem_.sample_elevation_m(px_km, py_km);
+                const int wp_num = static_cast<int>(traverse_waypoints_.size()) + 1;
+                traverse_waypoints_.push_back(mission::TraverseWaypoint{
+                    .label = std::format("WP{}: ({:.2f}°S, {:.1f}°E)", wp_num, std::abs(plat), plon),
+                    .x_km = px_km,
+                    .y_km = py_km,
+                    .lat_deg = plat,
+                    .lon_deg = plon,
+                    .elev_m = pelev,
+                    .science_stop_hours = 1.0
+                });
+                recompute_traverse();
+                status_banner_msg_ = std::format(
+                    "Added EVA Rover Waypoint WP{} at ({:.3f}°S, {:.2f}°E, {:.0f} m)!",
+                    wp_num, std::abs(plat), plon, pelev
+                );
+                status_is_error_ = false;
+            }
         }
 
         // Double-click on 3D surface to spawn and raycast a custom exploration landing site!
@@ -936,6 +1072,43 @@ void AppUI::draw_3d_terrain_panel() {
             if (is_primary || is_compare) {
                 dl->AddText(ImVec2(p.x + 8.0f, p.y - 8.0f), pin_col, sites[i].name.c_str());
             }
+        }
+    }
+
+    // Draw 3D EVA / Rover Traverse Path & Waypoint Badges
+    if (show_traverse_on_3d_ && !traverse_result_.samples.empty()) {
+        for (std::size_t i = 0; i + 1 < traverse_result_.samples.size(); ++i) {
+            const auto& s0 = traverse_result_.samples[i];
+            const auto& s1 = traverse_result_.samples[i + 1];
+            const auto p0 = renderer_.project_to_screen(s0.x_km, s0.y_km, s0.elev_m * 1e-3, vp_w, vp_h);
+            const auto p1 = renderer_.project_to_screen(s1.x_km, s1.y_km, s1.elev_m * 1e-3, vp_w, vp_h);
+            if (!p0.visible || !p1.visible) continue;
+
+            const bool seg_lit = (s1.solar_disk_fraction >= 0.10);
+            const bool seg_safe = !s1.slope_hazard && s1.comm_available;
+            const ImU32 seg_col = !seg_safe
+                ? IM_COL32(255, 75, 85, 245)
+                : (seg_lit ? IM_COL32(255, 225, 55, 245) : IM_COL32(185, 115, 255, 240));
+
+            dl->AddLine(
+                ImVec2(img_pos.x + p0.screen_x, img_pos.y + p0.screen_y),
+                ImVec2(img_pos.x + p1.screen_x, img_pos.y + p1.screen_y),
+                seg_col, 3.0f
+            );
+        }
+
+        for (std::size_t w = 0; w < traverse_waypoints_.size(); ++w) {
+            const auto& wp = traverse_waypoints_[w];
+            const auto proj = renderer_.project_to_screen(wp.x_km, wp.y_km, wp.elev_m * 1e-3, vp_w, vp_h);
+            if (!proj.visible) continue;
+            const ImVec2 p(img_pos.x + proj.screen_x, img_pos.y + proj.screen_y);
+            dl->AddCircleFilled(p, 5.5f, IM_COL32(255, 195, 40, 255));
+            dl->AddCircle(p, 7.0f, IM_COL32(15, 20, 35, 255), 0, 1.8f);
+            dl->AddText(
+                ImVec2(p.x + 8.0f, p.y - 7.0f),
+                IM_COL32(255, 230, 110, 255),
+                std::format("WP{}", w + 1).c_str()
+            );
         }
     }
 
@@ -1198,6 +1371,159 @@ void AppUI::draw_comparison_and_timeline_panel() {
                 }
 
                 ImGui::EndTable();
+            }
+
+            ImGui::EndTabItem();
+        }
+
+        // TAB 4: EVA / Rover Traverse Path Planner (Science & Engineering Co-Optimization)
+        if (ImGui::BeginTabItem("4. EVA / Rover Traverse Path Planner (Rim-to-PSR Sortie)")) {
+            // Top controls row
+            if (ImGui::SmallButton("Preset 1: Safe Ridge-Crest EVA Sortie")) {
+                load_preset_traverse(0);
+                recompute_traverse();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Preset 2: Steep PSR Crater Wall Hazard Sortie")) {
+                load_preset_traverse(1);
+                recompute_traverse();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Pop Last WP") && traverse_waypoints_.size() > 1) {
+                traverse_waypoints_.pop_back();
+                recompute_traverse();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Clear & Start at Active Site")) {
+                traverse_waypoints_.clear();
+                const auto& act = dem_.sites()[selected_site_idx_];
+                auto [ax, ay] = terrain::SouthPoleDEM::latlon_to_xy_km(act.coord.lat_deg, act.coord.lon_deg);
+                traverse_waypoints_.push_back(mission::TraverseWaypoint{
+                    .label = std::format("WP1: {} Base", act.name),
+                    .x_km = ax,
+                    .y_km = ay,
+                    .lat_deg = act.coord.lat_deg,
+                    .lon_deg = act.coord.lon_deg,
+                    .elev_m = act.coord.alt_m,
+                    .science_stop_hours = 0.0
+                });
+                recompute_traverse();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Export Traverse CSV")) {
+                auto r = mission::MissionAnalyzer::export_traverse_csv(
+                    traverse_result_, traverse_waypoints_, "eva_rover_traverse.csv"
+                );
+                status_banner_msg_ = r.has_value()
+                    ? "Exported EVA / Rover traverse profile to 'eva_rover_traverse.csv'!"
+                    : r.error();
+                status_is_error_ = !r.has_value();
+            }
+
+            // Rover parameters row
+            bool changed = false;
+            float spd = static_cast<float>(traverse_cfg_.rover_speed_kmh);
+            ImGui::SetNextItemWidth(100.0f);
+            if (ImGui::SliderFloat("Speed", &spd, 0.4f, 5.0f, "%.1f km/h")) {
+                traverse_cfg_.rover_speed_kmh = static_cast<double>(spd);
+                changed = true;
+            }
+            ImGui::SameLine();
+            float rbat = static_cast<float>(traverse_cfg_.rover_battery_kwh);
+            ImGui::SetNextItemWidth(100.0f);
+            if (ImGui::SliderFloat("Rover Bat", &rbat, 2.0f, 25.0f, "%.1f kWh")) {
+                traverse_cfg_.rover_battery_kwh = static_cast<double>(rbat);
+                changed = true;
+            }
+            ImGui::SameLine();
+            float rarea = static_cast<float>(traverse_cfg_.rover_solar_area_m2);
+            ImGui::SetNextItemWidth(100.0f);
+            if (ImGui::SliderFloat("Rover Solar", &rarea, 0.5f, 8.0f, "%.1f m²")) {
+                traverse_cfg_.rover_solar_area_m2 = static_cast<double>(rarea);
+                changed = true;
+            }
+            ImGui::SameLine();
+            float mslope = static_cast<float>(traverse_cfg_.max_safe_slope_deg);
+            ImGui::SetNextItemWidth(100.0f);
+            if (ImGui::SliderFloat("Max Slope", &mslope, 8.0f, 25.0f, "%.0f°")) {
+                traverse_cfg_.max_safe_slope_deg = static_cast<double>(mslope);
+                changed = true;
+            }
+            if (changed) {
+                recompute_traverse();
+            }
+
+            ImGui::SameLine(0.0f, 16.0f);
+            ImGui::TextColored(
+                traverse_result_.mission_feasible ? color_green() : color_red(),
+                "[%.2f km | %.1f hrs] %s",
+                traverse_result_.total_distance_km,
+                traverse_result_.total_duration_hours,
+                traverse_result_.verdict_summary.c_str()
+            );
+
+            // Dual Synchronized Traverse Plots
+            const int ns = static_cast<int>(traverse_result_.samples.size());
+            if (ns > 1) {
+                std::vector<double> dist(ns), hrs(ns), elev(ns), slope(ns), soc(ns), spwr(ns), draw(ns);
+                std::vector<double> max_slope_line(ns, traverse_cfg_.max_safe_slope_deg);
+                for (int i = 0; i < ns; ++i) {
+                    const auto& s = traverse_result_.samples[i];
+                    dist[i] = s.distance_km;
+                    hrs[i] = s.elapsed_hours;
+                    elev[i] = s.elev_m;
+                    slope[i] = s.slope_deg;
+                    soc[i] = s.battery_soc_pct;
+                    spwr[i] = s.solar_power_kw;
+                    draw[i] = s.power_draw_kw;
+                }
+
+                const ImVec2 avail = ImGui::GetContentRegionAvail();
+                const float half_w = avail.x * 0.50f - 6.0f;
+
+                if (ImPlot::BeginPlot("Traverse LOLA Elevation (m) & Terrain Slope (°)", ImVec2(half_w, avail.y - 4.0f))) {
+                    ImPlot::SetupAxes("Traverse Distance (km)", "LOLA Elevation (m)");
+                    ImPlot::SetupAxis(ImAxis_Y2, "Slope Angle (deg)", ImPlotAxisFlags_AuxDefault);
+                    ImPlot::SetupAxesLimits(0.0, std::max(1.0, traverse_result_.total_distance_km), -500.0, 2500.0, ImGuiCond_Always);
+                    ImPlot::SetupAxisLimits(ImAxis_Y2, 0.0, 25.0, ImGuiCond_Always);
+
+                    ImPlot::SetAxes(ImAxis_X1, ImAxis_Y1);
+                    ImPlot::SetNextLineStyle(color_cyan(), 2.2f);
+                    ImPlot::PlotLine("LOLA Elevation (m)", dist.data(), elev.data(), ns);
+
+                    ImPlot::SetAxes(ImAxis_X1, ImAxis_Y2);
+                    ImPlot::SetNextLineStyle(color_orange(), 2.0f);
+                    ImPlot::PlotLine("Terrain Slope (°)", dist.data(), slope.data(), ns);
+
+                    ImPlot::SetNextLineStyle(color_red(), 1.2f);
+                    ImPlot::PlotLine("Max Safe Slope Limit", dist.data(), max_slope_line.data(), ns);
+
+                    ImPlot::EndPlot();
+                }
+
+                ImGui::SameLine();
+
+                if (ImPlot::BeginPlot("Rover Battery SoC (%), Solar Charge & Power Draw (kW)", ImVec2(half_w, avail.y - 4.0f))) {
+                    ImPlot::SetupAxes("Sortie Elapsed Time (Hours)", "Power (kW)");
+                    ImPlot::SetupAxis(ImAxis_Y2, "Rover Battery SoC (%)", ImPlotAxisFlags_AuxDefault);
+                    ImPlot::SetupAxesLimits(0.0, std::max(1.0, traverse_result_.total_duration_hours), 0.0, 2.0, ImGuiCond_Always);
+                    ImPlot::SetupAxisLimits(ImAxis_Y2, 0.0, 105.0, ImGuiCond_Always);
+
+                    ImPlot::SetAxes(ImAxis_X1, ImAxis_Y1);
+                    ImPlot::SetNextFillStyle(ImVec4(1.0f, 0.82f, 0.22f, 0.28f));
+                    ImPlot::PlotShaded("Rover Solar Power (kW)", hrs.data(), spwr.data(), ns, 0.0);
+                    ImPlot::SetNextLineStyle(color_gold(), 2.0f);
+                    ImPlot::PlotLine("Rover Solar Power (kW)", hrs.data(), spwr.data(), ns);
+
+                    ImPlot::SetNextLineStyle(color_red(), 1.8f);
+                    ImPlot::PlotLine("Rover Load + Climb + Drill (kW)", hrs.data(), draw.data(), ns);
+
+                    ImPlot::SetAxes(ImAxis_X1, ImAxis_Y2);
+                    ImPlot::SetNextLineStyle(color_green(), 2.4f);
+                    ImPlot::PlotLine("Rover Battery SoC (%)", hrs.data(), soc.data(), ns);
+
+                    ImPlot::EndPlot();
+                }
             }
 
             ImGui::EndTabItem();
